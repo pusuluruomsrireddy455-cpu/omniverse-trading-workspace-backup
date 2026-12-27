@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>OMNIVERSE TRADING — Quantitative Research & Paper Terminal</title>
+    <meta
+      name="description"
+      content="Institutional quantitative trading research, eight-engine intelligence architecture, backtesting, independent risk controls, and paper execution terminal."
+    />
+    <meta name="theme-color" content="#060a09" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="mobile-backdrop" class="mobile-backdrop" hidden></div>
+
+    <div class="shell">
+      <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
+        <div class="brand-box">
+          <div class="brand-logo-frame">
+            <img
+              src="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
+              alt="OMNIVERSE TRADING Official Logo"
+              class="brand-logo"
+              referrerpolicy="no-referrer"
+            />
+          </div>
+          <div class="brand-subtitle">Quantitative Ecosystem</div>
+        </div>
+
+        <nav class="nav-list" id="nav-list">
+          <div class="nav-group-label">Terminal</div>
+          <button class="nav-item active" data-view="overview" type="button">
+            <span class="nav-index">01</span>
+            <span>Dashboard</span>
+          </button>
+          <button class="nav-item" data-view="terminal" type="button">
+            <span class="nav-index">02</span>
+            <span>Market Terminal</span>
+          </button>
+          <button class="nav-item" data-view="strategies" type="button">
+            <span class="nav-index">03</span>
+            <span>Strategy Lab</span>
+          </button>
+          <button class="nav-item" data-view="backtest" type="button">
+            <span class="nav-index">04</span>
+            <span>Backtest Center</span>
+          </button>
+
+          <div class="nav-group-label">Operations</div>
+          <button class="nav-item" data-view="paper" type="button">
+            <span class="nav-index">05</span>
+            <span>Paper Trading</span>
+          </button>
+          <button class="nav-item" data-view="risk" type="button">
+            <span class="nav-index">06</span>
+            <span>Risk Center</span>
+          </button>
+          <button class="nav-item" data-view="engines" type="button">
+            <span class="nav-index">07</span>
+            <span>Engine Control</span>
+          </button>
+          <button class="nav-item" data-view="performance" type="button">
+            <span class="nav-index">08</span>
+            <span>Performance</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="division-note">
+            <div class="division-title">Divisions</div>
+            <div class="division-line">Proprietary Trading</div>
+            <div class="division-line">Financial Technology</div>
+          </div>
+          <div class="mode-strip">
+            <span class="status-text emerald">PAPER ONLY</span>
+            <a href="/legacy/" class="legacy-link">Legacy OpenTrader →</a>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="menu-toggle" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+              ☰
+            </button>
+            <div class="breadcrumb">
+              <span class="crumb-root">OMNIVERSE</span>
+              <span class="crumb-sep">/</span>
+              <span id="crumb-active" class="crumb-active">Dashboard</span>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <select id="global-data-mode" class="compact-select" aria-label="Market Data Mode">
+              <option value="auto">Feed: Auto (Live / Delayed)</option>
+              <option value="simulated">Feed: Simulated (Offline)</option>
+            </select>
+            <button id="auth-btn" class="btn btn-outline" type="button">Admin Sign In</button>
+          </div>
+        </header>
+
+        <div id="kill-switch-banner" class="alert-banner" hidden>
+          <strong>EMERGENCY KILL SWITCH ENGAGED.</strong>
+          <span id="kill-switch-banner-reason">All new paper orders are halted by OMNI GUARD.</span>
+        </div>
+
+        <main id="view-root" class="view-root" tabindex="-1">
+          <div class="loading-shell">Initializing OMNIVERSE TRADING terminal…</div>
+        </main>
+
+        <footer class="app-footer">
+          <span>OMNIVERSE TRADING — Day 1 Foundation · Paper Trading Enforced · Zero Real Orders</span>
+          <span>Core engine architecture built on OpenTrader (Apache-2.0)</span>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Admin Authentication Modal (in-memory only, never persisted to browser storage) -->
+    <div id="auth-modal" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+        <div class="modal-head">
+          <h2 id="auth-modal-title">Administrator Authorization</h2>
+          <button id="auth-modal-close" class="icon-btn" type="button" aria-label="Close">×</button>
+        </div>
+        <p class="muted-copy">
+          Protected mutations (paper orders, risk limit changes, kill switch, research notes, journal entries) require
+          the server-configured <code>ADMIN_PASSWORD</code>. Credentials stay in memory for this tab only and are never
+          stored in localStorage or committed to code.
+        </p>
+        <div id="auth-server-notice" class="notice-box warning" hidden></div>
+        <form id="auth-form" class="stack-form">
+          <label class="field">
+            <span>Admin Password</span>
+            <input
+              id="auth-password-input"
+              type="password"
+              autocomplete="off"
+              placeholder="Enter server ADMIN_PASSWORD"
+              required
+            />
+          </label>
+          <div id="auth-error" class="form-error" hidden></div>
+          <div class="modal-actions">
+            <button id="auth-signout-btn" class="btn btn-outline" type="button" hidden>Sign Out</button>
+            <button class="btn btn-primary" type="submit">Verify & Unlock</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

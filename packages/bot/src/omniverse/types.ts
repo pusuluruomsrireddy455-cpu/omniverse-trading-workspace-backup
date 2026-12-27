@@ -1,0 +1,463 @@
+/**
+ * OMNIVERSE TRADING — Core Intelligence Engine Contracts
+ * Built on OpenTrader (Apache-2.0 License).
+ * Strictly enforces PAPER_TRADING_ONLY mode and explicit data provenance.
+ */
+
+export type BusinessDivision = "PROPRIETARY_TRADING" | "FINANCIAL_TECHNOLOGY";
+
+export type EngineId =
+  | "OMNI_DATA"
+  | "OMNI_INTELLIGENCE"
+  | "OMNI_QUANT"
+  | "OMNI_PREDICT"
+  | "OMNI_BACKTEST"
+  | "OMNI_GUARD"
+  | "OMNI_EXECUTE"
+  | "OMNI_PERFORMANCE";
+
+export type EngineHealthStatus = "HEALTHY" | "DEGRADED" | "OFFLINE" | "SIMULATED";
+
+export type DataProvenance = "LIVE" | "DELAYED" | "CACHED" | "SIMULATED" | "UNAVAILABLE";
+
+export type MarketClass = "CRYPTO" | "NSE_BSE" | "INTL_EQUITIES" | "FOREX";
+
+export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1d";
+
+export type OrderSide = "BUY" | "SELL";
+export type OrderType = "MARKET" | "LIMIT";
+export type OrderStatus = "OPEN" | "FILLED" | "CANCELLED" | "REJECTED";
+
+export interface Candle {
+  timestamp: number; // Unix ms UTC
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface Instrument {
+  symbol: string;
+  displayName: string;
+  marketClass: MarketClass;
+  venue: string;
+  baseCurrency: string;
+  quoteCurrency: string;
+  providerSymbol: string;
+  minQty: number;
+  tickSize: number;
+}
+
+export interface DataQualityReport {
+  rawCount: number;
+  validCount: number;
+  duplicatesRemoved: number;
+  invalidDropped: number;
+  gapsDetected: number;
+  stalenessMs: number | null;
+  qualityScore: number; // 0-100 deterministic validation metric
+  issues: string[];
+}
+
+export interface MarketSeriesResult {
+  symbol: string;
+  marketClass: MarketClass;
+  timeframe: Timeframe;
+  source: string;
+  provenance: DataProvenance;
+  candles: Candle[];
+  quality: DataQualityReport;
+  fetchedAt: number;
+  disclaimer: string;
+  error?: string;
+}
+
+export interface EngineErrorRecord {
+  timestamp: number;
+  code: string;
+  message: string;
+}
+
+export interface EngineSnapshot {
+  id: EngineId;
+  code: string;
+  name: string;
+  division: BusinessDivision;
+  responsibility: string;
+  status: EngineHealthStatus;
+  lastUpdated: number;
+  invocationCount: number;
+  errorCount: number;
+  lastLatencyMs: number | null;
+  metrics: Record<string, number | string | boolean | null>;
+  recentErrors: EngineErrorRecord[];
+  interfaces: {
+    inputs: string[];
+    outputs: string[];
+  };
+}
+
+export interface EngineContract {
+  readonly id: EngineId;
+  readonly code: string;
+  readonly name: string;
+  readonly division: BusinessDivision;
+  readonly responsibility: string;
+  health(): EngineSnapshot;
+}
+
+export interface IndicatorSnapshot {
+  sma20: (number | null)[];
+  sma50: (number | null)[];
+  ema12: (number | null)[];
+  ema26: (number | null)[];
+  rsi14: (number | null)[];
+  macd: {
+    line: (number | null)[];
+    signal: (number | null)[];
+    histogram: (number | null)[];
+  };
+  bollinger: {
+    middle: (number | null)[];
+    upper: (number | null)[];
+    lower: (number | null)[];
+    bandwidth: (number | null)[];
+  };
+  atr14: (number | null)[];
+  momentum10: (number | null)[];
+  zScore20: (number | null)[];
+}
+
+export interface StatisticalSummary {
+  sampleSize: number;
+  lastClose: number;
+  meanReturnPct: number;
+  volatilityPct: number;
+  annualizedVolatilityPct: number;
+  skewness: number;
+  excessKurtosis: number;
+  minLow: number;
+  maxHigh: number;
+  totalReturnPct: number;
+}
+
+export type StrategyId =
+  | "EMA_CROSSOVER"
+  | "RSI_MEAN_REVERSION"
+  | "BOLLINGER_BREAKOUT"
+  | "MACD_MOMENTUM"
+  | "DUAL_FACTOR_VOL";
+
+export interface StrategyParamSpec {
+  key: string;
+  label: string;
+  type: "number";
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+}
+
+export interface StrategyDefinition {
+  id: StrategyId;
+  name: string;
+  category: "TREND" | "MEAN_REVERSION" | "BREAKOUT" | "MOMENTUM" | "HYBRID";
+  division: BusinessDivision;
+  description: string;
+  params: StrategyParamSpec[];
+  riskNotes: string;
+}
+
+export type MarketRegime =
+  | "TRENDING_UP"
+  | "TRENDING_DOWN"
+  | "RANGING"
+  | "HIGH_VOLATILITY"
+  | "LOW_VOLATILITY"
+  | "INSUFFICIENT_DATA";
+
+export interface ResearchNote {
+  id: string;
+  symbol: string;
+  division: BusinessDivision;
+  title: string;
+  summary: string;
+  sentiment: "BULLISH" | "BEARISH" | "NEUTRAL";
+  tags: string[];
+  createdAt: number;
+  author: string;
+}
+
+export interface IntelligenceReport {
+  symbol: string;
+  timeframe: Timeframe;
+  provenance: DataProvenance;
+  regime: MarketRegime;
+  trendStrength: number; // 0..1
+  volatilityAnnualizedPct: number;
+  rsi14Latest: number | null;
+  zScore20Latest: number | null;
+  supportLevels: number[];
+  resistanceLevels: number[];
+  keyObservations: string[];
+  stats: StatisticalSummary | null;
+  evaluatedAt: number;
+}
+
+export interface ForecastPoint {
+  step: number;
+  timestamp: number;
+  mean: number;
+  lower68: number;
+  upper68: number;
+  lower95: number;
+  upper95: number;
+}
+
+export interface ForecastResult {
+  symbol: string;
+  timeframe: Timeframe;
+  provenance: DataProvenance;
+  model: string;
+  horizonSteps: number;
+  currentPrice: number;
+  slopePerBarPct: number;
+  ewmaVolPerBarPct: number;
+  points: ForecastPoint[];
+  evaluation: {
+    validationBars: number;
+    directionalAccuracyPct: number | null;
+    mae: number | null;
+    rmse: number | null;
+    band68CoveragePct: number | null;
+  };
+  generatedAt: number;
+  disclaimer: string;
+}
+
+export interface BacktestConfig {
+  symbol: string;
+  timeframe: Timeframe;
+  strategyId: StrategyId;
+  params: Record<string, number>;
+  initialCapital: number;
+  positionSizePct: number;
+  feeBps: number;
+  slippageBps: number;
+  spreadBps: number;
+  outOfSamplePct: number; // 0..50
+  candles: Candle[];
+  provenance: DataProvenance;
+  source: string;
+}
+
+export interface BacktestTrade {
+  entryTime: number;
+  exitTime: number;
+  side: "LONG";
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  grossPnl: number;
+  fees: number;
+  slippageCost: number;
+  netPnl: number;
+  returnPct: number;
+  barsHeld: number;
+  segment: "IN_SAMPLE" | "OUT_OF_SAMPLE";
+}
+
+export interface BacktestMetrics {
+  netPnl: number;
+  totalReturnPct: number;
+  winRatePct: number;
+  profitFactor: number | null;
+  maxDrawdownAbs: number;
+  maxDrawdownPct: number;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
+  avgWin: number;
+  avgLoss: number;
+  tradeCount: number;
+  tradesPer100Bars: number;
+  exposurePct: number;
+  totalFees: number;
+  totalSlippageCost: number;
+  finalEquity: number;
+}
+
+export interface BacktestEquityPoint {
+  timestamp: number;
+  equity: number;
+  drawdownPct: number;
+  segment: "IN_SAMPLE" | "OUT_OF_SAMPLE";
+}
+
+export interface BacktestResult {
+  id: string;
+  symbol: string;
+  timeframe: Timeframe;
+  strategyId: StrategyId;
+  strategyName: string;
+  params: Record<string, number>;
+  provenance: DataProvenance;
+  source: string;
+  periodStart: number;
+  periodEnd: number;
+  barCount: number;
+  splitIndex: number;
+  initialCapital: number;
+  metrics: BacktestMetrics;
+  inSampleMetrics: BacktestMetrics;
+  outOfSampleMetrics: BacktestMetrics;
+  equityCurve: BacktestEquityPoint[];
+  trades: BacktestTrade[];
+  assumptions: string[];
+  limitations: string[];
+  executedAt: number;
+}
+
+export interface RiskLimits {
+  maxPositionExposurePct: number;
+  maxPortfolioExposurePct: number;
+  maxOrderNotionalUsd: number;
+  dailyLossLimitUsd: number;
+  maxDrawdownPct: number;
+  duplicateWindowMs: number;
+  allowedMarketClasses: MarketClass[];
+}
+
+export interface RiskKillSwitchState {
+  engaged: boolean;
+  reason: string | null;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface RiskAuditEntry {
+  id: string;
+  timestamp: number;
+  decision: "ALLOWED" | "REJECTED" | "KILL_SWITCH" | "LIMIT_UPDATE";
+  code: string;
+  symbol: string | null;
+  side: OrderSide | null;
+  notionalUsd: number | null;
+  reason: string;
+}
+
+export interface RiskValidationRequest {
+  symbol: string;
+  marketClass: MarketClass;
+  side: OrderSide;
+  type: OrderType;
+  quantity: number;
+  price: number;
+  portfolioEquity: number;
+  peakEquity: number;
+  dailyRealizedPnl: number;
+  currentPositionNotional: number;
+  totalOpenNotional: number;
+  strategyId?: string;
+}
+
+export interface RiskValidationResult {
+  allowed: boolean;
+  code: string;
+  reason: string;
+  auditId: string;
+}
+
+export interface PaperOrderRequest {
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  quantity: number;
+  limitPrice?: number;
+  referencePrice?: number;
+  strategyId?: string;
+  mode?: string; // Explicitly checked to reject non-paper modes
+}
+
+export interface PaperOrder {
+  id: string;
+  symbol: string;
+  marketClass: MarketClass;
+  side: OrderSide;
+  type: OrderType;
+  quantity: number;
+  limitPrice: number | null;
+  filledPrice: number | null;
+  feeUsd: number;
+  slippageUsd: number;
+  notionalUsd: number;
+  status: OrderStatus;
+  strategyId: string;
+  riskAuditId: string;
+  createdAt: number;
+  updatedAt: number;
+  executionMode: "PAPER_ONLY";
+  rejectionReason?: string;
+}
+
+export interface PaperPosition {
+  symbol: string;
+  marketClass: MarketClass;
+  quantity: number;
+  avgEntryPrice: number;
+  lastPrice: number;
+  marketValueUsd: number;
+  unrealizedPnlUsd: number;
+  unrealizedPnlPct: number;
+  realizedPnlUsd: number;
+  updatedAt: number;
+}
+
+export interface PaperTrade {
+  id: string;
+  orderId: string;
+  symbol: string;
+  side: OrderSide;
+  quantity: number;
+  price: number;
+  feeUsd: number;
+  slippageUsd: number;
+  realizedPnlUsd: number;
+  strategyId: string;
+  executedAt: number;
+  executionMode: "PAPER_ONLY";
+}
+
+export interface JournalEntry {
+  id: string;
+  symbol: string;
+  strategyId: string;
+  title: string;
+  rationale: string;
+  outcome: string;
+  createdAt: number;
+}
+
+export interface PersistedOmniverseState {
+  version: 1;
+  paper: {
+    initialCashUsd: number;
+    cashUsd: number;
+    peakEquityUsd: number;
+    realizedPnlUsd: number;
+    dailyRealizedPnlUsd: number;
+    dailyPnlDate: string;
+    orders: PaperOrder[];
+    positions: Record<string, PaperPosition>;
+    trades: PaperTrade[];
+    equityHistory: { timestamp: number; equity: number }[];
+  };
+  risk: {
+    limits: RiskLimits;
+    killSwitch: RiskKillSwitchState;
+    auditLog: RiskAuditEntry[];
+  };
+  researchNotes: ResearchNote[];
+  journal: JournalEntry[];
+  backtestHistory: BacktestResult[];
+}

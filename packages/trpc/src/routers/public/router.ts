@@ -4,4 +4,5 @@ import { healhcheck } from "./healthcheck/handler.js";
 
 export const publicRouter = router({
   healhcheck: publicProcedure.query(healhcheck),
+  healthcheck: publicProcedure.query(healhcheck),
 });

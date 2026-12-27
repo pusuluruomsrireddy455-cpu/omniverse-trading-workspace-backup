@@ -1,0 +1,303 @@
+import crypto from "node:crypto";
+import { BaseOmniverseEngine } from "./engine-base.js";
+import type {
+  MarketClass,
+  RiskAuditEntry,
+  RiskKillSwitchState,
+  RiskLimits,
+  RiskValidationRequest,
+  RiskValidationResult,
+} from "./types.js";
+
+export const DEFAULT_RISK_LIMITS: RiskLimits = {
+  maxPositionExposurePct: 35,
+  maxPortfolioExposurePct: 80,
+  maxOrderNotionalUsd: 25_000,
+  dailyLossLimitUsd: 5_000,
+  maxDrawdownPct: 15,
+  duplicateWindowMs: 5_000,
+  allowedMarketClasses: ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"],
+};
+
+const MAX_AUDIT_ENTRIES = 200;
+
+export class OmniGuardEngine extends BaseOmniverseEngine {
+  readonly id = "OMNI_GUARD" as const;
+  readonly code = "E6";
+  readonly name = "OMNI GUARD";
+  readonly division = "PROPRIETARY_TRADING" as const;
+  readonly responsibility =
+    "Independent fail-closed risk gate enforcing exposure caps, order size limits, daily loss & drawdown stops, duplicate protection, kill switch, and audit logs.";
+  protected readonly inputs = ["RiskValidationRequest", "RiskLimits", "Kill switch commands"];
+  protected readonly outputs = ["RiskValidationResult (allow/reject)", "Immutable RiskAuditEntry log"];
+
+  private limits: RiskLimits = { ...DEFAULT_RISK_LIMITS };
+  private killSwitch: RiskKillSwitchState = {
+    engaged: false,
+    reason: null,
+    updatedAt: Date.now(),
+    updatedBy: "system",
+  };
+  private auditLog: RiskAuditEntry[] = [];
+  private recentOrderFingerprints = new Map<string, number>();
+  private allowedCount = 0;
+  private rejectedCount = 0;
+
+  constructor(private onStateChange?: () => void) {
+    super();
+  }
+
+  hydrate(data?: { limits?: Partial<RiskLimits>; killSwitch?: RiskKillSwitchState; auditLog?: RiskAuditEntry[] }) {
+    if (!data) return;
+    if (data.limits) {
+      this.limits = this.sanitizeLimits(data.limits);
+    }
+    if (data.killSwitch && typeof data.killSwitch.engaged === "boolean") {
+      this.killSwitch = {
+        engaged: data.killSwitch.engaged,
+        reason: data.killSwitch.reason ?? null,
+        updatedAt: data.killSwitch.updatedAt || Date.now(),
+        updatedBy: data.killSwitch.updatedBy || "system",
+      };
+    }
+    if (Array.isArray(data.auditLog)) {
+      this.auditLog = data.auditLog.slice(0, MAX_AUDIT_ENTRIES);
+    }
+  }
+
+  private sanitizeLimits(patch: Partial<RiskLimits>): RiskLimits {
+    const clamp = (v: unknown, min: number, max: number, fallback: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    };
+    const allowedMarkets: MarketClass[] = Array.isArray(patch.allowedMarketClasses)
+      ? patch.allowedMarketClasses.filter((m): m is MarketClass =>
+          ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"].includes(m),
+        )
+      : this.limits.allowedMarketClasses;
+
+    return {
+      maxPositionExposurePct: clamp(patch.maxPositionExposurePct, 1, 100, this.limits.maxPositionExposurePct),
+      maxPortfolioExposurePct: clamp(patch.maxPortfolioExposurePct, 1, 100, this.limits.maxPortfolioExposurePct),
+      maxOrderNotionalUsd: clamp(patch.maxOrderNotionalUsd, 10, 1_000_000, this.limits.maxOrderNotionalUsd),
+      dailyLossLimitUsd: clamp(patch.dailyLossLimitUsd, 10, 500_000, this.limits.dailyLossLimitUsd),
+      maxDrawdownPct: clamp(patch.maxDrawdownPct, 1, 80, this.limits.maxDrawdownPct),
+      duplicateWindowMs: clamp(patch.duplicateWindowMs, 500, 60_000, this.limits.duplicateWindowMs),
+      allowedMarketClasses: allowedMarkets.length > 0 ? allowedMarkets : [...DEFAULT_RISK_LIMITS.allowedMarketClasses],
+    };
+  }
+
+  getLimits(): RiskLimits {
+    return { ...this.limits, allowedMarketClasses: [...this.limits.allowedMarketClasses] };
+  }
+
+  updateLimits(patch: Partial<RiskLimits>, actor = "Admin"): RiskLimits {
+    this.limits = this.sanitizeLimits(patch);
+    this.appendAudit({
+      decision: "LIMIT_UPDATE",
+      code: "LIMITS_UPDATED",
+      symbol: null,
+      side: null,
+      notionalUsd: null,
+      reason: `Risk limits updated by ${actor} (maxPos=${this.limits.maxPositionExposurePct}%, maxPort=${this.limits.maxPortfolioExposurePct}%, maxOrder=$${this.limits.maxOrderNotionalUsd}, maxDD=${this.limits.maxDrawdownPct}%).`,
+    });
+    this.onStateChange?.();
+    return this.getLimits();
+  }
+
+  getKillSwitch(): RiskKillSwitchState {
+    return { ...this.killSwitch };
+  }
+
+  setKillSwitch(engaged: boolean, reason: string | null, actor = "Admin"): RiskKillSwitchState {
+    this.killSwitch = {
+      engaged,
+      reason: engaged ? (reason?.trim().slice(0, 200) || "Manual emergency shutdown") : null,
+      updatedAt: Date.now(),
+      updatedBy: actor.slice(0, 48),
+    };
+    this.status = engaged ? "DEGRADED" : "HEALTHY";
+    this.appendAudit({
+      decision: "KILL_SWITCH",
+      code: engaged ? "KILL_SWITCH_ENGAGED" : "KILL_SWITCH_RELEASED",
+      symbol: null,
+      side: null,
+      notionalUsd: null,
+      reason: engaged
+        ? `Emergency kill switch ENGAGED by ${actor}: ${this.killSwitch.reason}`
+        : `Emergency kill switch RELEASED by ${actor}.`,
+    });
+    this.onStateChange?.();
+    return this.getKillSwitch();
+  }
+
+  getAuditLog(limit = 50): RiskAuditEntry[] {
+    return this.auditLog.slice(0, Math.min(Math.max(limit, 1), MAX_AUDIT_ENTRIES));
+  }
+
+  private appendAudit(entry: Omit<RiskAuditEntry, "id" | "timestamp">): string {
+    const id = `rsk_${crypto.randomUUID().slice(0, 8)}`;
+    this.auditLog.unshift({
+      id,
+      timestamp: Date.now(),
+      ...entry,
+    });
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog.length = MAX_AUDIT_ENTRIES;
+    }
+    return id;
+  }
+
+  /**
+   * Fail-closed risk validation called synchronously before EVERY paper order.
+   */
+  validateOrder(req: RiskValidationRequest): RiskValidationResult {
+    const started = performance.now();
+
+    const reject = (code: string, reason: string, notionalUsd: number | null = null): RiskValidationResult => {
+      this.rejectedCount += 1;
+      const auditId = this.appendAudit({
+        decision: "REJECTED",
+        code,
+        symbol: req?.symbol ?? null,
+        side: req?.side ?? null,
+        notionalUsd,
+        reason,
+      });
+      this.recordSuccess(performance.now() - started);
+      this.onStateChange?.();
+      return { allowed: false, code, reason, auditId };
+    };
+
+    try {
+      // 1. Fail-closed sanity checks
+      if (!req || !req.symbol || !Number.isFinite(req.quantity) || !Number.isFinite(req.price)) {
+        return reject("INVALID_ORDER_PAYLOAD", "Order payload invalid or contains non-finite values.");
+      }
+      if (req.quantity <= 0 || req.price <= 0) {
+        return reject("NON_POSITIVE_ORDER", "Quantity and price must be strictly positive.");
+      }
+      if (!Number.isFinite(req.portfolioEquity) || req.portfolioEquity <= 0) {
+        return reject("INVALID_EQUITY_STATE", "Portfolio equity state invalid; failing closed.");
+      }
+
+      const notional = req.quantity * req.price;
+
+      // 2. Kill switch always wins
+      if (this.killSwitch.engaged) {
+        return reject(
+          "KILL_SWITCH_ACTIVE",
+          `Emergency kill switch engaged: ${this.killSwitch.reason ?? "trading halted"}.`,
+          notional,
+        );
+      }
+
+      // 3. Allowed market class check
+      if (!this.limits.allowedMarketClasses.includes(req.marketClass)) {
+        return reject(
+          "MARKET_CLASS_BLOCKED",
+          `Market class ${req.marketClass} is disabled in current risk policy.`,
+          notional,
+        );
+      }
+
+      // 4. Max single-order notional
+      if (notional > this.limits.maxOrderNotionalUsd) {
+        return reject(
+          "ORDER_NOTIONAL_LIMIT",
+          `Order notional $${notional.toFixed(2)} exceeds max single-order limit $${this.limits.maxOrderNotionalUsd.toFixed(2)}.`,
+          notional,
+        );
+      }
+
+      // 5. Daily loss limit & max drawdown check (allow risk-reducing SELL orders to exit!)
+      const drawdownPct =
+        req.peakEquity > 0 ? Math.max(0, ((req.peakEquity - req.portfolioEquity) / req.peakEquity) * 100) : 0;
+
+      if (req.side === "BUY") {
+        if (req.dailyRealizedPnl <= -this.limits.dailyLossLimitUsd) {
+          return reject(
+            "DAILY_LOSS_LIMIT",
+            `Daily realized loss $${Math.abs(req.dailyRealizedPnl).toFixed(2)} breached limit $${this.limits.dailyLossLimitUsd.toFixed(2)}.`,
+            notional,
+          );
+        }
+        if (drawdownPct >= this.limits.maxDrawdownPct) {
+          return reject(
+            "MAX_DRAWDOWN_LIMIT",
+            `Portfolio drawdown ${drawdownPct.toFixed(2)}% reached limit ${this.limits.maxDrawdownPct}%.`,
+            notional,
+          );
+        }
+
+        // 6. Position & portfolio exposure caps
+        const projectedPos = req.currentPositionNotional + notional;
+        const posPct = (projectedPos / req.portfolioEquity) * 100;
+        if (posPct > this.limits.maxPositionExposurePct) {
+          return reject(
+            "POSITION_EXPOSURE_LIMIT",
+            `Projected position exposure ${posPct.toFixed(1)}% exceeds cap ${this.limits.maxPositionExposurePct}%.`,
+            notional,
+          );
+        }
+
+        const projectedPort = req.totalOpenNotional + notional;
+        const portPct = (projectedPort / req.portfolioEquity) * 100;
+        if (portPct > this.limits.maxPortfolioExposurePct) {
+          return reject(
+            "PORTFOLIO_EXPOSURE_LIMIT",
+            `Projected portfolio exposure ${portPct.toFixed(1)}% exceeds cap ${this.limits.maxPortfolioExposurePct}%.`,
+            notional,
+          );
+        }
+      }
+
+      // 7. Duplicate-order protection
+      const now = Date.now();
+      for (const [k, ts] of this.recentOrderFingerprints.entries()) {
+        if (now - ts > this.limits.duplicateWindowMs) {
+          this.recentOrderFingerprints.delete(k);
+        }
+      }
+      const fp = `${req.symbol}|${req.side}|${req.type}|${req.quantity.toFixed(6)}|${req.price.toFixed(2)}`;
+      const lastSeen = this.recentOrderFingerprints.get(fp);
+      if (lastSeen && now - lastSeen <= this.limits.duplicateWindowMs) {
+        return reject(
+          "DUPLICATE_ORDER",
+          `Duplicate order detected within ${this.limits.duplicateWindowMs}ms protection window.`,
+          notional,
+        );
+      }
+      this.recentOrderFingerprints.set(fp, now);
+
+      this.allowedCount += 1;
+      const auditId = this.appendAudit({
+        decision: "ALLOWED",
+        code: "RISK_CHECKS_PASSED",
+        symbol: req.symbol,
+        side: req.side,
+        notionalUsd: Number(notional.toFixed(2)),
+        reason: `Passed all OMNI GUARD checks (${req.side} ${req.quantity} ${req.symbol} @ $${req.price.toFixed(2)}).`,
+      });
+      this.recordSuccess(performance.now() - started);
+      this.onStateChange?.();
+      return { allowed: true, code: "RISK_CHECKS_PASSED", reason: "All risk checks passed.", auditId };
+    } catch (err) {
+      // Absolute fail-closed guarantee
+      this.recordError("GUARD_INTERNAL_ERROR", err, true);
+      return reject("GUARD_FAIL_CLOSED", "Risk engine encountered an internal error; order blocked.");
+    }
+  }
+
+  protected getMetrics() {
+    return {
+      killSwitchEngaged: this.killSwitch.engaged,
+      ordersAllowed: this.allowedCount,
+      ordersRejected: this.rejectedCount,
+      maxPositionExposurePct: this.limits.maxPositionExposurePct,
+      maxPortfolioExposurePct: this.limits.maxPortfolioExposurePct,
+      maxDrawdownPct: this.limits.maxDrawdownPct,
+      auditEntries: this.auditLog.length,
+    };
+  }
+}

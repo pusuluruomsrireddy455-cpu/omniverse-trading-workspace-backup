@@ -19,3 +19,4 @@ export * from "./channels/index.js";
 export { CCXTCandlesProvider } from "./market-data/ccxt-candles.provider.js";
 export { Platform } from "./platform.js";
 export { App } from "./app.js";
+export * as omniverse from "./omniverse/index.js";

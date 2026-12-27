@@ -3,7 +3,7 @@ import { type Context } from "@opentrader/trpc";
 import { logger } from "@opentrader/logger";
 import { createAdminAuthenticator } from "./auth.js";
 
-const adminAuth = createAdminAuthenticator(process.env);
+export const adminAuth = createAdminAuthenticator(process.env);
 
 if (!adminAuth.enabled) {
   logger.warn(

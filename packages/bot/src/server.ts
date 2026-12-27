@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
@@ -5,7 +6,8 @@ import fastifyCors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import { appRouter } from "@opentrader/trpc";
-import { createContext } from "./trpc.js";
+import { adminAuth, createContext } from "./trpc.js";
+import { registerOmniverseRoutes } from "./omniverse/routes.js";
 
 // Path to the current file
 const __filename = fileURLToPath(import.meta.url);
@@ -17,7 +19,8 @@ export type CreateServerOptions = {
   host: string;
 };
 
-const BLOCKED_PATH_PATTERN = /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite|pass|package\.json|bun\.lock|package-lock\.json)(\/|$|\?)/i;
+const BLOCKED_PATH_PATTERN =
+  /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite|opentrader_data|omniverse-state\.json|pass|package\.json|bun\.lock|package-lock\.json)(\/|$|\?)/i;
 
 /**
  * Parse comma-separated ALLOWED_ORIGINS env var.
@@ -42,7 +45,11 @@ export const createServer = (params: CreateServerOptions) => {
     logger: false,
     maxParamLength: 1000,
   });
-  const staticDir = path.join(__dirname, params.frontendDistPath);
+  const legacyStaticDir = path.resolve(__dirname, params.frontendDistPath);
+  const omniverseUiDir = path.resolve(__dirname, "../omniverse-ui");
+  const aiStudioAssetsDir = path.resolve(__dirname, "../../public/assets/aistudio");
+  const hasOmniverseUi = fs.existsSync(path.join(omniverseUiDir, "index.html"));
+  const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
   const allowedOrigins = parseAllowedOrigins();
 
   // Block requests attempting path traversal or access to sensitive files
@@ -83,12 +90,37 @@ export const createServer = (params: CreateServerOptions) => {
     },
   });
 
+  // Official Omniverse brand assets (mounted read-only from /public/assets/aistudio)
+  if (fs.existsSync(aiStudioAssetsDir)) {
+    fastify.register(fastifyStatic, {
+      root: aiStudioAssetsDir,
+      prefix: "/assets/aistudio/",
+      dotfiles: "deny",
+      decorateReply: false,
+    });
+  }
+
+  // Preserve original OpenTrader prebuilt frontend at /legacy/
+  if (hasOmniverseUi && fs.existsSync(legacyStaticDir)) {
+    fastify.register(fastifyStatic, {
+      root: legacyStaticDir,
+      prefix: "/legacy/",
+      dotfiles: "deny",
+      decorateReply: false,
+    });
+  }
+
+  // Primary UI static serving (Omniverse Trading Terminal or fallback to OpenTrader)
   fastify.register(fastifyStatic, {
-    root: staticDir,
+    root: primaryStaticDir,
     prefix: "/",
     dotfiles: "deny",
   });
 
+  // Register Omniverse 8-engine REST API routes
+  registerOmniverseRoutes(fastify, adminAuth);
+
+  // Preserve existing OpenTrader tRPC API
   fastify.register(fastifyTRPCPlugin, {
     prefix: "/api/trpc",
     trpcOptions: {
@@ -102,7 +134,10 @@ export const createServer = (params: CreateServerOptions) => {
       return reply.status(404).send({ error: "Not Found" });
     }
     if (req.method === "GET") {
-      return reply.sendFile("index.html");
+      if (hasOmniverseUi && req.url.startsWith("/legacy")) {
+        return reply.sendFile("index.html", legacyStaticDir);
+      }
+      return reply.sendFile("index.html", primaryStaticDir);
     }
     return reply.status(404).send({ error: "Not Found" });
   });
