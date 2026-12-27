@@ -1,0 +1,53 @@
+.idea
+node_modules
+.DS_Store
+playground
+.env
+.env.*
+!.env.example
+.env.production
+config.json5
+exchanges.json5
+pass
+.vercel
+
+# Release build for publishing on NPM
+/release
+
+# Build outputs
+dist/
+
+# Prisma SQLite database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+dev.db
+dev.db-journal
+
+# Private keys & certificates
+*.pem
+*.key
+
+# Local Docker data & imported backup archive
+opentrader_data/
+opentrader-dev.zip
+
+# pnpm prune
+/out
+
+/k8s
+
+# TS
+tsconfig.tsbuildinfo
+
+# For some reason after `moon run :build`, the `/dts` is created in the root directory.
+# We don't need to emit types at all, because we use a separate command for this: `moon run :dts`
+# Workaround to avoid committing them to the repo.
+/dts
+
+# moon
+.moon/cache
+.moon/docker

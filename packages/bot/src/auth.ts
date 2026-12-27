@@ -1,0 +1,185 @@
+import crypto from "node:crypto";
+
+const SCRYPT_PREFIX = "scrypt";
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_COST = 16384;
+const SCRYPT_BLOCK_SIZE = 8;
+const SCRYPT_PARALLELIZATION = 1;
+const MIN_PASSWORD_LENGTH = 12;
+
+const DISALLOWED_DEFAULT_PASSWORDS = new Set([
+  "opentrader",
+  "password",
+  "password123",
+  "password1234",
+  "admin",
+  "admin123",
+  "admin1234567",
+  "changeme",
+  "changeme1234",
+  "root",
+  "123456789012",
+  "qwertyuiopas",
+  "omniverse",
+]);
+
+/**
+ * Hash a password using Node's built-in scrypt KDF with a random per-password salt.
+ * Format: scrypt$<saltHex>$<derivedKeyHex>
+ */
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derivedKey = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_COST,
+    r: SCRYPT_BLOCK_SIZE,
+    p: SCRYPT_PARALLELIZATION,
+  });
+  return `${SCRYPT_PREFIX}$${salt}$${derivedKey.toString("hex")}`;
+}
+
+/**
+ * Verify a candidate password against a stored scrypt hash using constant-time comparison.
+ */
+export function verifyPasswordHash(password: string, storedHash: string): boolean {
+  if (!password || typeof storedHash !== "string") return false;
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== SCRYPT_PREFIX) return false;
+
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex || expectedHex.length !== SCRYPT_KEYLEN * 2) return false;
+  if (!/^[0-9a-f]+$/i.test(salt) || !/^[0-9a-f]+$/i.test(expectedHex)) return false;
+
+  const derivedKey = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_COST,
+    r: SCRYPT_BLOCK_SIZE,
+    p: SCRYPT_PARALLELIZATION,
+  });
+  const expectedKey = Buffer.from(expectedHex, "hex");
+  if (derivedKey.length !== expectedKey.length) return false;
+
+  return crypto.timingSafeEqual(derivedKey, expectedKey);
+}
+
+/**
+ * Reject empty, short, or known default passwords.
+ */
+export function isWeakOrDefaultPassword(password: string): boolean {
+  const trimmed = password.trim();
+  if (trimmed.length < MIN_PASSWORD_LENGTH) return true;
+  if (DISALLOWED_DEFAULT_PASSWORDS.has(trimmed.toLowerCase())) return true;
+  return false;
+}
+
+export interface RateLimitEntry {
+  count: number;
+  resetAt: number;
+}
+
+/**
+ * Simple in-memory per-IP failed-authentication limiter.
+ */
+export class AuthRateLimiter {
+  private attempts = new Map<string, RateLimitEntry>();
+
+  constructor(
+    private readonly maxFailures = 10,
+    private readonly windowMs = 15 * 60 * 1000,
+  ) {}
+
+  isBlocked(key: string, now = Date.now()): boolean {
+    const entry = this.attempts.get(key);
+    if (!entry) return false;
+    if (now >= entry.resetAt) {
+      this.attempts.delete(key);
+      return false;
+    }
+    return entry.count >= this.maxFailures;
+  }
+
+  recordFailure(key: string, now = Date.now()): void {
+    const entry = this.attempts.get(key);
+    if (!entry || now >= entry.resetAt) {
+      this.attempts.set(key, { count: 1, resetAt: now + this.windowMs });
+      return;
+    }
+    entry.count += 1;
+  }
+
+  reset(key: string): void {
+    this.attempts.delete(key);
+  }
+}
+
+export type AdminAuthenticator = {
+  enabled: boolean;
+  reason?: string;
+  verify: (authorizationHeader: string | undefined, clientKey?: string) => boolean;
+};
+
+/**
+ * Build a fail-closed admin authenticator from environment variables.
+ * Prefers ADMIN_PASSWORD_HASH (scrypt$<salt>$<hash>).
+ * If ADMIN_PASSWORD is supplied instead, validates it is strong/non-default,
+ * hashes it in memory immediately, and clears the plaintext from process.env.
+ */
+export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
+  const rateLimiter = new AuthRateLimiter();
+  const configuredHash = env.ADMIN_PASSWORD_HASH?.trim();
+  const configuredPlaintext = env.ADMIN_PASSWORD?.trim();
+
+  let passwordHash: string | null = null;
+  let reason: string | undefined;
+
+  if (configuredHash) {
+    const parts = configuredHash.split("$");
+    if (parts.length === 3 && parts[0] === SCRYPT_PREFIX && parts[2]?.length === SCRYPT_KEYLEN * 2) {
+      passwordHash = configuredHash;
+    } else {
+      reason = "ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<salt>$<hash>).";
+    }
+  } else if (configuredPlaintext) {
+    if (isWeakOrDefaultPassword(configuredPlaintext)) {
+      reason = `ADMIN_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters and must not be a default/common password.`;
+    } else {
+      passwordHash = hashPassword(configuredPlaintext);
+      // Remove plaintext password from runtime env after hashing into memory
+      if (env === process.env) {
+        delete process.env.ADMIN_PASSWORD;
+      }
+    }
+  } else {
+    reason = "Neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD is set in the environment.";
+  }
+
+  if (!passwordHash) {
+    return {
+      enabled: false,
+      reason,
+      verify: () => false,
+    };
+  }
+
+  return {
+    enabled: true,
+    verify: (authorizationHeader: string | undefined, clientKey = "unknown"): boolean => {
+      if (!authorizationHeader || typeof authorizationHeader !== "string") {
+        return false;
+      }
+      if (rateLimiter.isBlocked(clientKey)) {
+        return false;
+      }
+
+      const candidate = authorizationHeader.startsWith("Bearer ")
+        ? authorizationHeader.slice("Bearer ".length)
+        : authorizationHeader;
+
+      const valid = candidate.length > 0 && verifyPasswordHash(candidate, passwordHash);
+      if (valid) {
+        rateLimiter.reset(clientKey);
+      } else {
+        rateLimiter.recordFailure(clientKey);
+      }
+      return valid;
+    },
+  };
+}

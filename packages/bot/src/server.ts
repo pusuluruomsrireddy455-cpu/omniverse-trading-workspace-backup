@@ -1,0 +1,120 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Fastify from "fastify";
+import fastifyCors from "@fastify/cors";
+import fastifyStatic from "@fastify/static";
+import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
+import { appRouter } from "@opentrader/trpc";
+import { createContext } from "./trpc.js";
+
+// Path to the current file
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export type CreateServerOptions = {
+  frontendDistPath: string;
+  port: number;
+  host: string;
+};
+
+const BLOCKED_PATH_PATTERN = /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite|pass|package\.json|bun\.lock|package-lock\.json)(\/|$|\?)/i;
+
+/**
+ * Parse comma-separated ALLOWED_ORIGINS env var.
+ * Empty list means same-origin only (no cross-origin reflection).
+ */
+function parseAllowedOrigins(): string[] {
+  const raw = process.env.ALLOWED_ORIGINS;
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Creates and configures a Fastify server instance with specified options.
+ *
+ * @param params - The options for creating the server.
+ */
+export const createServer = (params: CreateServerOptions) => {
+  const fastify = Fastify({
+    logger: false,
+    maxParamLength: 1000,
+  });
+  const staticDir = path.join(__dirname, params.frontendDistPath);
+  const allowedOrigins = parseAllowedOrigins();
+
+  // Block requests attempting path traversal or access to sensitive files
+  fastify.addHook("onRequest", async (req, reply) => {
+    const rawUrl = req.url || "";
+    let decodedUrl = rawUrl;
+    try {
+      decodedUrl = decodeURIComponent(rawUrl);
+    } catch {
+      return reply.status(400).send({ error: "Bad Request" });
+    }
+
+    if (
+      decodedUrl.includes("..") ||
+      decodedUrl.includes("\\") ||
+      decodedUrl.includes("\0") ||
+      BLOCKED_PATH_PATTERN.test(decodedUrl)
+    ) {
+      return reply.status(403).send({ error: "Forbidden" });
+    }
+  });
+
+  // Add defensive security headers to all responses
+  fastify.addHook("onSend", async (req, reply, payload) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (req.url.startsWith("/api/")) {
+      reply.header("Cache-Control", "no-store");
+    }
+    return payload;
+  });
+
+  fastify.register(fastifyCors, {
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      if (allowedOrigins.includes(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+  });
+
+  fastify.register(fastifyStatic, {
+    root: staticDir,
+    prefix: "/",
+    dotfiles: "deny",
+  });
+
+  fastify.register(fastifyTRPCPlugin, {
+    prefix: "/api/trpc",
+    trpcOptions: {
+      router: appRouter,
+      createContext,
+    },
+  });
+
+  fastify.setNotFoundHandler((req, reply) => {
+    if (req.url.startsWith("/api/")) {
+      return reply.status(404).send({ error: "Not Found" });
+    }
+    if (req.method === "GET") {
+      return reply.sendFile("index.html");
+    }
+    return reply.status(404).send({ error: "Not Found" });
+  });
+
+  return {
+    app: fastify,
+    server: fastify.server,
+    listen: async () => {
+      await fastify.listen({ port: params.port, host: params.host });
+    },
+    close: async () => {
+      await fastify.close();
+    },
+  };
+};

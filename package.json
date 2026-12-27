@@ -1,0 +1,53 @@
+{
+  "name": "root",
+  "private": true,
+  "author": "bludnic",
+  "license": "Apache-2.0",
+  "workspaces": [
+    "app",
+    "packages/*"
+  ],
+  "bin": {
+    "dev": "./bin/dev.sh",
+    "cli": "./bin/cli.sh"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.27.10",
+    "@moonrepo/cli": "1.37.2",
+    "execa": "^9.5.2",
+    "husky": "^9.0.11",
+    "lint-staged": "^15.2.2",
+    "oxlint": "^1.1.0",
+    "prettier": "^3.4.2",
+    "prettier-plugin-prisma": "^5.0.0",
+    "ts-node": "10.9.2",
+    "tsconfig-moon": "^1.4.0",
+    "typescript": "5.8.3",
+    "vitest": "^3.2.3"
+  },
+  "scripts": {
+    "dev": "node scripts/start.mjs",
+    "start": "node scripts/start.mjs",
+    "build": "npm run db:generate && npm run build --workspace=opentrader",
+    "db:generate": "npm run db:generate --workspace=@opentrader/prisma",
+    "db:migrate": "npm run db:migrate --workspace=@opentrader/prisma",
+    "db:seed": "npm run db:seed --workspace=@opentrader/prisma",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "test": "vitest",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write \"**/*.{ts,tsx,md}\""
+  },
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx}": [
+      "oxlint",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ],
+    "*.prisma": [
+      "prettier --write"
+    ]
+  }
+}
