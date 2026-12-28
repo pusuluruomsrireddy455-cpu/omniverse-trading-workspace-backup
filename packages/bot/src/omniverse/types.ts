@@ -69,6 +69,8 @@ export interface MarketSeriesResult {
   candles: Candle[];
   quality: DataQualityReport;
   fetchedAt: number;
+  lastCandleTimestamp?: number | null;
+  marketStatus?: "OPEN" | "CLOSED" | "UNKNOWN";
   disclaimer: string;
   error?: string;
 }
@@ -416,6 +418,9 @@ export interface PaperOrderRequest {
   quantity: number;
   limitPrice?: number;
   referencePrice?: number;
+  priceSource?: string;
+  priceProvenance?: DataProvenance;
+  priceTimestamp?: number | null;
   strategyId?: string;
   clientOrderId?: string; // Optional idempotency key to prevent duplicate submissions
   mode?: string; // Explicitly checked to reject non-paper modes
@@ -436,6 +441,9 @@ export interface PaperOrder {
   status: OrderStatus;
   strategyId: string;
   riskAuditId: string;
+  priceSource?: string;
+  priceProvenance?: DataProvenance;
+  priceTimestamp?: number | null;
   createdAt: number;
   updatedAt: number;
   executionMode: "PAPER_ONLY";
@@ -452,6 +460,8 @@ export interface PaperPosition {
   unrealizedPnlUsd: number;
   unrealizedPnlPct: number;
   realizedPnlUsd: number;
+  priceProvenance?: DataProvenance;
+  priceTimestamp?: number | null;
   updatedAt: number;
 }
 
@@ -466,6 +476,9 @@ export interface PaperTrade {
   slippageUsd: number;
   realizedPnlUsd: number;
   strategyId: string;
+  priceSource?: string;
+  priceProvenance?: DataProvenance;
+  priceTimestamp?: number | null;
   executedAt: number;
   executionMode: "PAPER_ONLY";
 }

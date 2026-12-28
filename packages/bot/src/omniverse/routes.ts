@@ -66,7 +66,9 @@ function requireAdmin(auth: AdminAuthenticator, req: FastifyRequest, reply: Fast
     reply.status(401).send({
       ok: false,
       code: "ADMIN_AUTH_DISABLED",
-      error: "Administrator access is disabled (fail-closed). Set ADMIN_PASSWORD (12+ chars) or ADMIN_PASSWORD_HASH in server environment.",
+      error:
+        auth.reason ||
+        "Administrator access is disabled (fail-closed). Set ADMIN_PASSWORD (12+ chars) or ADMIN_PASSWORD_HASH in server environment.",
     });
     return false;
   }
@@ -224,8 +226,11 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     const stats = series.candles.length > 0 ? registry.quant.computeStats(series.candles, timeframe) : null;
 
     if (series.candles.length > 0) {
-      const latestClose = series.candles[series.candles.length - 1].close;
-      registry.execute.markToMarket(series.symbol, latestClose);
+      const lastBar = series.candles[series.candles.length - 1];
+      registry.execute.markToMarket(series.symbol, lastBar.close, {
+        provenance: series.provenance,
+        timestamp: lastBar.timestamp,
+      });
     }
 
     return {
@@ -660,22 +665,76 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     if (type === "LIMIT" && (limitPrice === undefined || !Number.isFinite(limitPrice) || limitPrice <= 0)) {
       return reply.status(400).send({ ok: false, code: "INVALID_LIMIT_PRICE", error: "LIMIT orders require a positive finite limitPrice." });
     }
-    const referencePrice =
+    const reqMode = typeof body.mode === "string" ? body.mode : "PAPER_ONLY";
+    if (reqMode.toUpperCase() !== "PAPER" && reqMode.toUpperCase() !== "PAPER_ONLY") {
+      return reply.status(400).send({
+        ok: false,
+        code: "PAPER_TRADING_ONLY",
+        error: "Live execution mode is strictly disabled. Only PAPER execution is allowed.",
+      });
+    }
+    const rawDataMode = typeof body.dataMode === "string" ? body.dataMode.toLowerCase() : "auto";
+    const dataMode: "auto" | "live" | "simulated" =
+      rawDataMode === "simulated" ? "simulated" : rawDataMode === "live" ? "live" : "auto";
+
+    const suppliedRef =
       body.referencePrice !== undefined && body.referencePrice !== "" ? Number(body.referencePrice) : undefined;
-    if (referencePrice !== undefined && (!Number.isFinite(referencePrice) || referencePrice <= 0)) {
+    if (suppliedRef !== undefined && (!Number.isFinite(suppliedRef) || suppliedRef <= 0)) {
       return reply.status(400).send({ ok: false, code: "INVALID_REFERENCE_PRICE", error: "referencePrice must be a positive finite number." });
     }
 
+    const instrument = registry.data.getInstrument(symbol);
+    if (!instrument) {
+      return reply.status(400).send({ ok: false, code: "UNKNOWN_INSTRUMENT", error: `Unsupported symbol: ${symbol}` });
+    }
+
+    // Enforce server-verified market price whenever dataMode === "live" OR no explicit client/test referencePrice is supplied.
+    // Never silently substitute hardcoded seed prices for live/auto paper orders.
+    let resolvedRefPrice: number | undefined = suppliedRef;
+    let priceSource: string | undefined;
+    let priceProvenance: "LIVE" | "DELAYED" | "CACHED" | "SIMULATED" | "UNAVAILABLE" | undefined;
+    let priceTimestamp: number | null = null;
+
+    if (dataMode === "live" || suppliedRef === undefined) {
+      const tf: Timeframe = instrument.marketClass === "CRYPTO" || instrument.marketClass === "FOREX" ? "5m" : "1d";
+      const series = await registry.data.getMarketSeries({
+        symbol: instrument.symbol,
+        timeframe: tf,
+        limit: 30,
+        mode: dataMode,
+      });
+      const latest = series.candles[series.candles.length - 1];
+      if (!latest || series.provenance === "UNAVAILABLE") {
+        return reply.status(503).send({
+          ok: false,
+          code: "MARKET_PRICE_UNAVAILABLE",
+          error: `Verified market price for ${instrument.symbol} is currently unavailable (${series.error || "upstream feed unreachable"}). Order was not submitted.`,
+          provenance: "UNAVAILABLE",
+        });
+      }
+      resolvedRefPrice = latest.close;
+      priceSource = series.source;
+      priceProvenance = series.provenance;
+      priceTimestamp = series.lastCandleTimestamp ?? latest.timestamp;
+    } else {
+      priceSource = "Client-supplied reference price (non-live)";
+      priceProvenance = "SIMULATED";
+      priceTimestamp = null;
+    }
+
     const outcome = registry.execute.submitOrder({
-      symbol,
+      symbol: instrument.symbol,
       side,
       type,
       quantity,
       limitPrice,
-      referencePrice,
+      referencePrice: resolvedRefPrice,
+      priceSource,
+      priceProvenance,
+      priceTimestamp,
       strategyId: typeof body.strategyId === "string" ? body.strategyId : "MANUAL_PAPER",
       clientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
-      mode: typeof body.mode === "string" ? body.mode : "PAPER_ONLY",
+      mode: reqMode,
     });
 
     if (!outcome.ok) {

@@ -53,16 +53,29 @@ export class OperationalHealthMonitor {
   }
 
   private probeDatabaseFile(): { status: OperationalHealthStatus; reachable: boolean; sizeBytes: number | null } {
-    const dbFile = path.resolve(process.cwd(), "dev.db");
-    try {
-      if (!fs.existsSync(dbFile)) {
-        return { status: "UNAVAILABLE", reachable: false, sizeBytes: null };
+    const candidates: string[] = [];
+    const dbUrl = process.env.DATABASE_URL?.trim();
+    if (dbUrl && dbUrl.startsWith("file:")) {
+      const rawPath = dbUrl.slice("file:".length).split("?")[0];
+      if (rawPath) {
+        candidates.push(path.isAbsolute(rawPath) ? rawPath : path.resolve(process.cwd(), rawPath));
       }
-      const stat = fs.statSync(dbFile);
-      return { status: stat.isFile() ? "HEALTHY" : "UNAVAILABLE", reachable: stat.isFile(), sizeBytes: stat.size };
-    } catch {
-      return { status: "FAILED", reachable: false, sizeBytes: null };
     }
+    candidates.push(path.resolve(process.cwd(), "dev.db"));
+    candidates.push(path.resolve(process.cwd(), "..", "dev.db"));
+
+    for (const dbFile of candidates) {
+      try {
+        if (!fs.existsSync(dbFile)) continue;
+        const stat = fs.statSync(dbFile);
+        if (stat.isFile()) {
+          return { status: "HEALTHY", reachable: true, sizeBytes: stat.size };
+        }
+      } catch {
+        return { status: "FAILED", reachable: false, sizeBytes: null };
+      }
+    }
+    return { status: "UNAVAILABLE", reachable: false, sizeBytes: null };
   }
 
   evaluate(registry: OmniverseRegistry, adminAuth: AdminAuthenticator) {

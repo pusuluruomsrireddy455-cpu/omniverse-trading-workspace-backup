@@ -195,6 +195,7 @@ export interface MarketDataProvider {
     candles: Candle[];
     provenance: DataProvenance;
     source: string;
+    marketStatus?: "OPEN" | "CLOSED" | "UNKNOWN";
   }>;
 }
 
@@ -233,6 +234,7 @@ class BinancePublicCryptoProvider implements MarketDataProvider {
       candles,
       provenance: "LIVE" as const,
       source: "Binance Public Market Data API (read-only)",
+      marketStatus: "OPEN" as const,
     };
   }
 }
@@ -261,6 +263,10 @@ class YahooPublicChartProvider implements MarketDataProvider {
     const data = (await res.json()) as {
       chart?: {
         result?: Array<{
+          meta?: {
+            marketState?: string;
+            regularMarketTime?: number;
+          };
           timestamp?: number[];
           indicators?: {
             quote?: Array<{
@@ -280,6 +286,13 @@ class YahooPublicChartProvider implements MarketDataProvider {
     if (!quote || timestamps.length === 0) {
       throw new Error("No OHLCV data returned by public chart feed");
     }
+    const rawMarketState = result?.meta?.marketState?.toUpperCase();
+    const marketStatus: "OPEN" | "CLOSED" | "UNKNOWN" =
+      rawMarketState === "REGULAR"
+        ? "OPEN"
+        : rawMarketState === "CLOSED" || rawMarketState === "PRE" || rawMarketState === "POST" || rawMarketState === "POSTPOST" || rawMarketState === "PREPRE"
+        ? "CLOSED"
+        : "UNKNOWN";
     const candles: Candle[] = [];
     for (let i = 0; i < timestamps.length; i += 1) {
       const o = quote.open?.[i];
@@ -302,6 +315,7 @@ class YahooPublicChartProvider implements MarketDataProvider {
       candles: normalizedCandles.slice(-Math.min(Math.max(limit, 20), 500)),
       provenance: "DELAYED" as const,
       source: "Yahoo Finance Public Chart Feed (delayed, read-only)",
+      marketStatus,
     };
   }
 }
@@ -594,6 +608,8 @@ export class OmniDataEngine extends BaseOmniverseEngine {
         candles,
         quality,
         fetchedAt: now,
+        lastCandleTimestamp: candles[candles.length - 1]?.timestamp ?? null,
+        marketStatus: "UNKNOWN",
         disclaimer:
           "SIMULATED dataset generated mathematically for offline research and backtesting. NOT live market prices.",
       };
@@ -658,17 +674,25 @@ export class OmniDataEngine extends BaseOmniverseEngine {
           const { candles, quality } = validateAndNormalizeCandles(fetched.candles, timeframe, now);
           if (candles.length > 0) {
             this.lastProviderStatus[provider.id] = "OK";
+            const lastCandleTs = candles[candles.length - 1].timestamp;
+            const isStaleLive =
+              fetched.provenance === "LIVE" &&
+              quality.stalenessMs !== null &&
+              quality.stalenessMs > TIMEFRAME_MS[timeframe] * 6;
+            const effectiveProvenance: DataProvenance = isStaleLive ? "DELAYED" : fetched.provenance;
             const result: MarketSeriesResult = {
               symbol: instrument.symbol,
               marketClass: instrument.marketClass,
               timeframe,
               source: fetched.source,
-              provenance: fetched.provenance,
+              provenance: effectiveProvenance,
               candles,
               quality,
               fetchedAt: now,
+              lastCandleTimestamp: lastCandleTs,
+              marketStatus: fetched.marketStatus ?? "UNKNOWN",
               disclaimer:
-                fetched.provenance === "LIVE"
+                effectiveProvenance === "LIVE"
                   ? "Public read-only market data. Informational only; paper execution enforced."
                   : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
             };

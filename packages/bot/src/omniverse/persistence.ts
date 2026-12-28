@@ -3,7 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PersistedOmniverseState } from "./types.js";
 
-const DEFAULT_STATE_DIR = path.resolve(process.cwd(), "opentrader_data");
+function resolveDefaultRootDir(): string {
+  const cwd = process.cwd();
+  if (path.basename(cwd) === "app" && fs.existsSync(path.resolve(cwd, "..", "package.json"))) {
+    return path.resolve(cwd, "..");
+  }
+  return cwd;
+}
+
+const DEFAULT_STATE_DIR = path.resolve(resolveDefaultRootDir(), "opentrader_data");
 const DEFAULT_STATE_FILE = path.join(DEFAULT_STATE_DIR, "omniverse-state.json");
 
 export interface PersistenceStatus {

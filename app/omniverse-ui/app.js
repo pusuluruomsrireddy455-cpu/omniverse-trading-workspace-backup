@@ -328,7 +328,7 @@ function renderBottomDock() {
       logList.innerHTML = `
         <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="cyan">INF</span><span class="src muted">OPS</span><span class="msg">status=${esc(oh.status)} · engines=${oh.engineCount}/8 · uptime=${oh.uptimeSeconds}s</span></div>
         <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="${oh.auditChainValid ? "teal" : "crimson"}">${oh.auditChainValid ? "OK" : "ERR"}</span><span class="src muted">AUDIT</span><span class="msg">chain=${oh.auditChainValid ? "VALID" : "INVALID"} · reconciled=${oh.reconciled ? "TRUE" : "FALSE"}</span></div>
-        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="${oh.databaseStatus === "OK" ? "teal" : "amber"}">${oh.databaseStatus === "OK" ? "OK" : "WRN"}</span><span class="src muted">STORE</span><span class="msg">persistence=${esc(oh.persistenceStatus)} · db=${esc(oh.databaseStatus)}</span></div>
+        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="${oh.databaseStatus === "HEALTHY" || oh.databaseStatus === "OK" ? "teal" : "amber"}">${oh.databaseStatus === "HEALTHY" || oh.databaseStatus === "OK" ? "OK" : "WRN"}</span><span class="src muted">STORE</span><span class="msg">persistence=${esc(oh.persistenceStatus)} · db=${esc(oh.databaseStatus)}</span></div>
         <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="purple">INF</span><span class="src muted">FEED</span><span class="msg">binance=${esc(oh.providers?.binancePublicRest || "UNKNOWN")} · sim=${esc(oh.providers?.offlineSimulator || "AVAILABLE")}</span></div>
       `;
     } else {
@@ -1475,24 +1475,33 @@ function renderBacktestView() {
 
 function renderPaperView() {
   const p = state.portfolio;
-  const latestClose = state.marketData?.stats?.lastClose || "";
+  const md = state.marketData;
+  const latestClose = md?.stats?.lastClose || "";
+  const prov = md?.provenance || "UNAVAILABLE";
+  const provTs = md?.lastCandleTimestamp || md?.candles?.[md.candles.length - 1]?.timestamp || null;
+  const mktStatus = md?.marketStatus && md.marketStatus !== "UNKNOWN" ? ` · ${md.marketStatus}` : "";
+  const activeInst = state.instruments.find((i) => i.symbol === state.symbol);
+  const minQty = activeInst?.minQty ?? 0.0001;
+  const freeCash = p?.availableCashUsd ?? p?.cashUsd;
+  const reservedCash = p?.reservedCashUsd ?? 0;
 
   return `
     <div class="page-head">
       <div>
         <h1 class="page-title">Paper Trading Terminal</h1>
-        <p class="page-desc">Simulated execution locked to <strong>PAPER_TRADING_ONLY</strong>. Every order is independently gated by OMNI GUARD.</p>
+        <p class="page-desc">Simulated execution locked to <strong>PAPER_TRADING_ONLY</strong> using verified market data &amp; virtual money only. Independently gated by OMNI GUARD.</p>
       </div>
       <div class="controls-bar" style="margin:0;">
+        <button class="btn btn-outline btn-sm" id="paper-refresh-btn" type="button">Refresh Price</button>
         <button class="btn btn-outline btn-sm" id="reset-paper-btn" type="button">Reset Paper Account</button>
       </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-box"><div class="kpi-label">Available Paper Cash</div><div class="kpi-value">${fmtUsd(p?.cashUsd)}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Invested Notional</div><div class="kpi-value">${fmtUsd(p?.investedUsd)}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Total Equity (Sim)</div><div class="kpi-value">${fmtUsd(p?.equityUsd)}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Daily Realized P&amp;L</div><div class="kpi-value ${(p?.dailyRealizedPnlUsd || 0) >= 0 ? "emerald" : "crimson"}">${fmtUsd(p?.dailyRealizedPnlUsd)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Free Paper Cash</div><div class="kpi-value">${fmtUsd(freeCash)}</div><div class="kpi-sub">Reserved ${fmtUsd(reservedCash)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Invested Notional</div><div class="kpi-value">${fmtUsd(p?.investedUsd)}</div><div class="kpi-sub">Unrealized <span class="${(p?.unrealizedPnlUsd || 0) >= 0 ? "emerald" : "crimson"}">${fmtUsd(p?.unrealizedPnlUsd)}</span></div></div>
+      <div class="kpi-box"><div class="kpi-label">Total Equity (Sim)</div><div class="kpi-value">${fmtUsd(p?.equityUsd)}</div><div class="kpi-sub">Initial ${fmtUsd(p?.initialCashUsd)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Realized P&amp;L (Total / Day)</div><div class="kpi-value ${(p?.realizedPnlUsd || 0) >= 0 ? "emerald" : "crimson"}">${fmtUsd(p?.realizedPnlUsd)}</div><div class="kpi-sub">Today ${fmtUsd(p?.dailyRealizedPnlUsd)}</div></div>
     </div>
 
     <div class="grid-2">
@@ -1500,7 +1509,23 @@ function renderPaperView() {
         <div class="panel-head"><h2 class="panel-title">Order Ticket</h2><span class="lock-badge">PAPER ONLY</span></div>
         ${
           !state.adminAuthenticated
-            ? `<div class="notice-box warning">Admin Sign In required to submit paper orders. ${state.adminEnabled ? "" : "Set strong ADMIN_PASSWORD in server environment first."}</div>`
+            ? `<div class="notice-box warning">Admin Sign In required to submit paper orders. ${state.adminEnabled ? "" : esc(state.adminReason || "Admin authentication is disabled on the server.")}</div>`
+            : ""
+        }
+        <div class="order-preview" style="margin-bottom:10px;align-items:center;">
+          <div>
+            <span class="mono" style="font-weight:600;">${esc(state.symbol)}</span>
+            <strong class="mono ${provenanceClass(prov)}" style="margin-left:8px;" id="paper-live-price" data-price="${latestClose ? Number(latestClose) : ""}">${latestClose ? fmtPrice(latestClose) : "UNAVAILABLE"}</strong>
+            <span class="status-text ${provenanceClass(prov)}" style="margin-left:6px;font-size:10px;">${esc(prov)}${esc(mktStatus)}</span>
+          </div>
+          <div class="muted" style="font-size:10px;text-align:right;">
+            <div>${esc(md?.source || "No provider")}</div>
+            <div>Candle ${provTs ? `${fmtTime(provTs)} UTC` : "—"}</div>
+          </div>
+        </div>
+        ${
+          prov === "UNAVAILABLE"
+            ? `<div class="notice-box warning" style="margin-bottom:10px;">Verified market price is unavailable. MARKET orders will be rejected by the server until upstream recovers or you switch feed mode to <strong>SIM</strong>.</div>`
             : ""
         }
         <form id="paper-order-form" class="stack-form">
@@ -1511,16 +1536,16 @@ function renderPaperView() {
               </select>
             </label>
             <label class="field"><span>Side</span>
-              <select name="side"><option value="BUY">BUY (Long)</option><option value="SELL">SELL (Reduce / Close)</option></select>
+              <select name="side" id="order-side-select"><option value="BUY">BUY (Long)</option><option value="SELL">SELL (Reduce / Close)</option></select>
             </label>
             <label class="field"><span>Type</span>
-              <select name="type" id="order-type-select"><option value="MARKET">MARKET (+3 bps slip)</option><option value="LIMIT">LIMIT</option></select>
+              <select name="type" id="order-type-select"><option value="MARKET">MARKET (Server Price + 3 bps slip)</option><option value="LIMIT">LIMIT (Resting / Marketable)</option></select>
             </label>
-            <label class="field"><span>Quantity</span>
-              <input id="order-qty-input" type="number" name="quantity" step="any" min="0.0001" required placeholder="0.1" />
+            <label class="field"><span>Quantity (min ${esc(minQty)})</span>
+              <input id="order-qty-input" type="number" name="quantity" step="any" min="${esc(minQty)}" required placeholder="${esc(Math.max(minQty, activeInst?.marketClass === "CRYPTO" ? 0.05 : minQty))}" />
             </label>
-            <label class="field"><span>Reference / Limit Price (USD)</span>
-              <input id="order-price-input" type="number" name="price" step="any" min="0.0001" value="${latestClose ? Number(latestClose).toFixed(2) : ""}" placeholder="Auto feed/seed price" />
+            <label class="field"><span id="order-price-label">Limit Price (USD, LIMIT only)</span>
+              <input id="order-price-input" type="number" name="price" step="any" min="0.0001" value="${latestClose ? Number(latestClose).toFixed(latestClose < 10 ? 4 : 2) : ""}" placeholder="Required for LIMIT orders" disabled />
             </label>
             <label class="field"><span>Strategy Tag</span>
               <select name="strategyId">
@@ -1529,13 +1554,14 @@ function renderPaperView() {
               </select>
             </label>
           </div>
-          <div class="order-preview">
-            <span class="muted">Estimated Order Value (excl. fee)</span>
-            <strong class="mono emerald" id="order-est-value">—</strong>
+          <div class="order-preview" style="flex-direction:column;align-items:stretch;gap:4px;">
+            <div style="display:flex;justify-content:space-between;"><span class="muted">Est. Notional</span><strong class="mono" id="order-est-value">—</strong></div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;"><span class="muted">Est. Fee (6 bps) / Slip (3 bps mkt)</span><span class="mono muted" id="order-est-costs">—</span></div>
+            <div style="display:flex;justify-content:space-between;border-top:1px solid var(--border);padding-top:4px;"><span class="muted" id="order-est-total-label">Est. Total Debit</span><strong class="mono emerald" id="order-est-total">—</strong></div>
           </div>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-            <button class="btn btn-primary" type="submit">Submit Paper Order</button>
-            <span class="muted" style="font-size:11px;">Simulated fee: 6 bps · No live exchange connection.</span>
+            <button class="btn btn-primary" id="paper-submit-btn" type="submit">Submit Paper Order</button>
+            <span class="muted" style="font-size:11px;">Virtual money only · Server-verified price · No live broker execution.</span>
           </div>
         </form>
       </section>
@@ -1546,7 +1572,7 @@ function renderPaperView() {
           p?.positions?.length
             ? `<div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>Symbol</th><th class="right">Qty</th><th class="right">Entry</th><th class="right">Last</th><th class="right">Unrealized</th></tr></thead>
+                  <thead><tr><th>Symbol</th><th class="right">Qty</th><th class="right">Entry</th><th class="right">Last</th><th class="right">Value</th><th class="right">Unrealized</th><th>Feed</th></tr></thead>
                   <tbody>
                     ${p.positions
                       .map(
@@ -1555,7 +1581,9 @@ function renderPaperView() {
                           <td class="num-right">${pos.quantity}</td>
                           <td class="num-right">${fmtPrice(pos.avgEntryPrice)}</td>
                           <td class="num-right">${fmtPrice(pos.lastPrice)}</td>
-                          <td class="num-right ${pos.unrealizedPnlUsd >= 0 ? "emerald" : "crimson"}">${fmtUsd(pos.unrealizedPnlUsd)}</td>
+                          <td class="num-right">${fmtUsd(pos.marketValueUsd)}</td>
+                          <td class="num-right ${pos.unrealizedPnlUsd >= 0 ? "emerald" : "crimson"}">${fmtUsd(pos.unrealizedPnlUsd)} (${fmtPct(pos.unrealizedPnlPct, true)})</td>
+                          <td class="status-text ${provenanceClass(pos.priceProvenance || "SIMULATED")}" style="font-size:10px;">${esc(pos.priceProvenance || "—")}</td>
                         </tr>`,
                       )
                       .join("")}
@@ -1600,7 +1628,7 @@ function renderPaperView() {
           p?.orders?.length
             ? `<div class="table-wrap" style="max-height:260px;overflow-y:auto;">
                 <table class="data-table">
-                  <thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th class="right">Qty</th><th class="right">Fill / Fee</th><th>Reason</th></tr></thead>
+                  <thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th class="right">Qty</th><th class="right">Fill / Fee</th><th>Feed</th><th>Reason</th></tr></thead>
                   <tbody>
                     ${p.orders
                       .slice(0, 25)
@@ -1611,6 +1639,7 @@ function renderPaperView() {
                           <td class="status-text ${o.status === "FILLED" ? "emerald" : o.status === "REJECTED" ? "crimson" : "amber"}">${esc(o.status)}</td>
                           <td class="num-right">${o.quantity}</td>
                           <td class="num-right muted">${o.status === "FILLED" ? `${fmtPrice(o.filledPrice)} / ${fmtUsd(o.feeUsd)}` : "—"}</td>
+                          <td class="status-text ${provenanceClass(o.priceProvenance || "SIMULATED")}" style="font-size:10px;">${esc(o.priceProvenance || "—")}</td>
                           <td class="muted">${esc(o.rejectionReason || (o.slippageUsd ? `Slip ${fmtUsd(o.slippageUsd)}` : "OK"))}</td>
                         </tr>`,
                       )
@@ -1622,6 +1651,37 @@ function renderPaperView() {
         }
       </section>
     </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">Executed Trade History</h2><span class="panel-meta">${p?.trades?.length ?? 0} fills</span></div>
+      ${
+        p?.trades?.length
+          ? `<div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+              <table class="data-table">
+                <thead><tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th class="right">Qty</th><th class="right">Fill Price</th><th class="right">Fee</th><th class="right">Slip</th><th class="right">Realized P&amp;L</th><th>Feed</th></tr></thead>
+                <tbody>
+                  ${p.trades
+                    .slice(0, 30)
+                    .map(
+                      (t) => `<tr>
+                        <td class="mono muted">${fmtTime(t.executedAt)}</td>
+                        <td class="mono">${esc(t.symbol)}</td>
+                        <td class="status-text ${t.side === "BUY" ? "emerald" : "crimson"}">${esc(t.side)}</td>
+                        <td class="num-right">${t.quantity}</td>
+                        <td class="num-right">${fmtPrice(t.price)}</td>
+                        <td class="num-right muted">${fmtUsd(t.feeUsd)}</td>
+                        <td class="num-right muted">${fmtUsd(t.slippageUsd)}</td>
+                        <td class="num-right ${t.realizedPnlUsd > 0 ? "emerald" : t.realizedPnlUsd < 0 ? "crimson" : "muted"}">${t.side === "SELL" ? fmtUsd(t.realizedPnlUsd) : "—"}</td>
+                        <td class="status-text ${provenanceClass(t.priceProvenance || "SIMULATED")}" style="font-size:10px;">${esc(t.priceProvenance || "—")}</td>
+                      </tr>`,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+          : `<div class="empty-state">No executed paper trades yet.</div>`
+      }
+    </section>
   `;
 }
 
@@ -2067,13 +2127,37 @@ function closeAuthModal() {
 
 function updateOrderEstimate() {
   const qty = Number(document.getElementById("order-qty-input")?.value);
-  const price = Number(document.getElementById("order-price-input")?.value);
-  const el = document.getElementById("order-est-value");
-  if (!el) return;
-  if (Number.isFinite(qty) && qty > 0 && Number.isFinite(price) && price > 0) {
-    el.textContent = fmtUsd(qty * price);
+  const type = document.getElementById("order-type-select")?.value || "MARKET";
+  const side = document.getElementById("order-side-select")?.value || "BUY";
+  const limitInput = document.getElementById("order-price-input");
+  const liveEl = document.getElementById("paper-live-price");
+  const estValEl = document.getElementById("order-est-value");
+  const estCostsEl = document.getElementById("order-est-costs");
+  const estTotalLbl = document.getElementById("order-est-total-label");
+  const estTotalEl = document.getElementById("order-est-total");
+  if (!estValEl) return;
+
+  if (limitInput) {
+    limitInput.disabled = type !== "LIMIT";
+    limitInput.required = type === "LIMIT";
+  }
+  const refPrice = type === "LIMIT" ? Number(limitInput?.value) : Number(liveEl?.dataset?.price);
+  if (estTotalLbl) estTotalLbl.textContent = side === "BUY" ? "Est. Total Debit" : "Est. Net Proceeds";
+
+  if (Number.isFinite(qty) && qty > 0 && Number.isFinite(refPrice) && refPrice > 0) {
+    const slipRate = type === "MARKET" ? 0.0003 : 0;
+    const fillPx = side === "BUY" ? refPrice * (1 + slipRate) : refPrice * (1 - slipRate);
+    const notional = qty * fillPx;
+    const fee = notional * 0.0006;
+    const slip = Math.abs(fillPx - refPrice) * qty;
+    const total = side === "BUY" ? notional + fee : Math.max(0, notional - fee);
+    estValEl.textContent = fmtUsd(notional);
+    if (estCostsEl) estCostsEl.textContent = `${fmtUsd(fee)} / ${fmtUsd(slip)}`;
+    if (estTotalEl) estTotalEl.textContent = fmtUsd(total);
   } else {
-    el.textContent = "—";
+    estValEl.textContent = "—";
+    if (estCostsEl) estCostsEl.textContent = "—";
+    if (estTotalEl) estTotalEl.textContent = "—";
   }
 }
 
@@ -2283,16 +2367,30 @@ function bindViewEvents() {
     }
   });
 
+  document.getElementById("paper-refresh-btn")?.addEventListener("click", () => navigate("paper"));
+  document.getElementById("order-symbol-select")?.addEventListener("change", (e) => {
+    state.symbol = e.target.value;
+    navigate("paper");
+  });
+  document.getElementById("order-type-select")?.addEventListener("change", updateOrderEstimate);
+  document.getElementById("order-side-select")?.addEventListener("change", updateOrderEstimate);
   document.getElementById("order-qty-input")?.addEventListener("input", updateOrderEstimate);
   document.getElementById("order-price-input")?.addEventListener("input", updateOrderEstimate);
   updateOrderEstimate();
 
   document.getElementById("paper-order-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitBtn = document.getElementById("paper-submit-btn");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Submitting…";
+    }
     const fd = new FormData(e.target);
     const type = String(fd.get("type"));
     const priceRaw = String(fd.get("price") || "").trim();
     const priceVal = priceRaw ? Number(priceRaw) : undefined;
+    const clientOrderId = `ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     try {
       const res = await api("/api/omniverse/orders", {
         method: "POST",
@@ -2302,17 +2400,25 @@ function bindViewEvents() {
           type,
           quantity: Number(fd.get("quantity")),
           limitPrice: type === "LIMIT" ? priceVal : undefined,
-          referencePrice: priceVal,
           strategyId: String(fd.get("strategyId")),
+          clientOrderId,
+          dataMode: state.dataMode,
           mode: "PAPER_ONLY",
         }),
       });
-      toast(`Paper order ${res.order?.status || "submitted"} (${res.order?.symbol}).`, "success");
+      const ord = res.order;
+      const provTag = ord?.priceProvenance ? ` [${ord.priceProvenance}]` : "";
+      toast(`Paper order ${ord?.status || "submitted"}: ${ord?.side} ${ord?.quantity} ${ord?.symbol}${provTag}.`, "success");
       navigate("paper");
     } catch (err) {
       toast(err.message, "error");
       if (err.status === 401) openAuthModal();
       else navigate("paper");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Submit Paper Order";
+      }
     }
   });
 
@@ -2472,7 +2578,7 @@ document.getElementById("auth-form")?.addEventListener("submit", async (e) => {
     errBox.hidden = false;
     errBox.textContent = state.adminEnabled
       ? "Invalid administrator password."
-      : "Admin authentication is disabled on the server (set ADMIN_PASSWORD in environment).";
+      : state.adminReason || "Admin authentication is disabled on the server (set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in environment).";
   }
 });
 

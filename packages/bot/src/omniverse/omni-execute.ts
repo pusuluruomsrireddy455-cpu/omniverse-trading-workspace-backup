@@ -252,12 +252,16 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     if (equity > this.peakEquityUsd) this.peakEquityUsd = equity;
     const drawdownPct = this.peakEquityUsd > 0 ? ((this.peakEquityUsd - equity) / this.peakEquityUsd) * 100 : 0;
     const invested = this.getTotalOpenNotional();
+    const reservedCash = this.getReservedBuyCashUsd();
+    const availableCash = Math.max(0, this.cashUsd - reservedCash);
     const exposurePct = equity > 0 ? (invested / equity) * 100 : 0;
     return {
       executionMode: "PAPER_ONLY" as const,
       adapterId: this.adapter.id,
       initialCashUsd: Number(this.initialCashUsd.toFixed(2)),
       cashUsd: Number(this.cashUsd.toFixed(2)),
+      reservedCashUsd: Number(reservedCash.toFixed(2)),
+      availableCashUsd: Number(availableCash.toFixed(2)),
       investedUsd: Number(invested.toFixed(2)),
       equityUsd: Number(equity.toFixed(2)),
       peakEquityUsd: Number(this.peakEquityUsd.toFixed(2)),
@@ -290,7 +294,11 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       .reduce((sum, o) => sum + o.quantity, 0);
   }
 
-  markToMarket(symbol: string, lastPrice: number) {
+  markToMarket(
+    symbol: string,
+    lastPrice: number,
+    meta?: { provenance?: PaperOrder["priceProvenance"]; timestamp?: number | null },
+  ) {
     if (!Number.isFinite(lastPrice) || lastPrice <= 0) return;
     const key = symbol.toUpperCase();
     let changed = false;
@@ -316,6 +324,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       }
       const filled = this.adapter.submit(openOrder, lastPrice);
       if (filled.status === "FILLED" && filled.filledPrice !== null) {
+        if (meta?.provenance) filled.priceProvenance = meta.provenance;
+        if (meta?.timestamp !== undefined) filled.priceTimestamp = meta.timestamp;
         Object.assign(openOrder, filled);
         this.applyFill(openOrder, openOrder.marketClass);
         this.recordEquityPoint();
@@ -330,6 +340,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       pos.unrealizedPnlUsd = Number(((lastPrice - pos.avgEntryPrice) * pos.quantity).toFixed(2));
       pos.unrealizedPnlPct =
         pos.avgEntryPrice > 0 ? Number((((lastPrice - pos.avgEntryPrice) / pos.avgEntryPrice) * 100).toFixed(2)) : 0;
+      if (meta?.provenance) pos.priceProvenance = meta.provenance;
+      if (meta?.timestamp !== undefined) pos.priceTimestamp = meta.timestamp;
       pos.updatedAt = Date.now();
     }
     if (changed) {
@@ -379,6 +391,13 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     if (!Number.isFinite(quantity) || quantity <= 0) {
       return { ok: false, code: "INVALID_QUANTITY", error: "Order quantity must be a positive number." };
     }
+    if (quantity + 1e-12 < instrument.minQty) {
+      return {
+        ok: false,
+        code: "BELOW_MIN_QTY",
+        error: `Order quantity (${quantity}) is below minimum quantity (${instrument.minQty}) for ${instrument.symbol}.`,
+      };
+    }
     if (request.type === "LIMIT" && (!Number.isFinite(request.limitPrice) || (request.limitPrice as number) <= 0)) {
       return { ok: false, code: "INVALID_LIMIT_PRICE", error: "LIMIT orders require a positive finite limitPrice." };
     }
@@ -387,6 +406,13 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       request.referencePrice && Number.isFinite(request.referencePrice) && request.referencePrice > 0
         ? request.referencePrice
         : this.dataEngine.getSimulatedReferencePrice(instrument.symbol);
+    const priceProvenance = request.priceProvenance ?? "SIMULATED";
+    const priceSource =
+      request.priceSource ??
+      (request.referencePrice && Number.isFinite(request.referencePrice) && request.referencePrice > 0
+        ? "Client/test reference price (non-live)"
+        : "Deterministic offline seed price");
+    const priceTimestamp = request.priceTimestamp ?? null;
 
     const validationPrice =
       request.type === "LIMIT" && request.limitPrice && request.limitPrice > 0 ? request.limitPrice : refPrice;
@@ -455,6 +481,9 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         status: "REJECTED",
         strategyId: (request.strategyId || "MANUAL_PAPER").slice(0, 40),
         riskAuditId: riskCheck.auditId,
+        priceSource,
+        priceProvenance,
+        priceTimestamp,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         executionMode: "PAPER_ONLY",
@@ -483,6 +512,9 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       status: "OPEN",
       strategyId: (request.strategyId || "MANUAL_PAPER").slice(0, 40),
       riskAuditId: riskCheck.auditId,
+      priceSource,
+      priceProvenance,
+      priceTimestamp,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       executionMode: "PAPER_ONLY",
@@ -513,20 +545,25 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     let realizedPnl = 0;
 
     if (order.side === "BUY") {
-      const totalDebit = order.quantity * fillPrice + order.feeUsd;
-      this.cashUsd = Math.max(0, this.cashUsd - totalDebit);
+      const totalDebit = Number((order.quantity * fillPrice + order.feeUsd).toFixed(6));
+      if (totalDebit > this.cashUsd + 1e-4) {
+        throw new Error(`Paper cash invariant violated: debit ${totalDebit} exceeds cash ${this.cashUsd}`);
+      }
+      this.cashUsd = Math.max(0, Number((this.cashUsd - totalDebit).toFixed(6)));
       const prev = this.positions[key];
       if (!prev) {
         this.positions[key] = {
           symbol: order.symbol,
           marketClass,
-          quantity: order.quantity,
+          quantity: Number(order.quantity.toFixed(8)),
           avgEntryPrice: fillPrice,
           lastPrice: fillPrice,
           marketValueUsd: Number((order.quantity * fillPrice).toFixed(2)),
           unrealizedPnlUsd: 0,
           unrealizedPnlPct: 0,
           realizedPnlUsd: 0,
+          priceProvenance: order.priceProvenance,
+          priceTimestamp: order.priceTimestamp ?? null,
           updatedAt: Date.now(),
         };
       } else {
@@ -539,21 +576,23 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         prev.unrealizedPnlUsd = Number(((fillPrice - prev.avgEntryPrice) * prev.quantity).toFixed(2));
         prev.unrealizedPnlPct =
           prev.avgEntryPrice > 0 ? Number((((fillPrice - prev.avgEntryPrice) / prev.avgEntryPrice) * 100).toFixed(2)) : 0;
+        prev.priceProvenance = order.priceProvenance;
+        prev.priceTimestamp = order.priceTimestamp ?? null;
         prev.updatedAt = Date.now();
       }
-      this.cumulativeBuyFeesUsd += order.feeUsd;
-      this.cumulativeFeesUsd += order.feeUsd;
-      this.cumulativeSlippageUsd += order.slippageUsd;
+      this.cumulativeBuyFeesUsd = Number((this.cumulativeBuyFeesUsd + order.feeUsd).toFixed(6));
+      this.cumulativeFeesUsd = Number((this.cumulativeFeesUsd + order.feeUsd).toFixed(6));
+      this.cumulativeSlippageUsd = Number((this.cumulativeSlippageUsd + order.slippageUsd).toFixed(6));
     } else {
       const pos = this.positions[key];
       if (!pos) return;
-      const proceeds = order.quantity * fillPrice - order.feeUsd;
-      this.cashUsd += proceeds;
+      const proceeds = Number((order.quantity * fillPrice - order.feeUsd).toFixed(6));
+      this.cashUsd = Number((this.cashUsd + proceeds).toFixed(6));
       realizedPnl = (fillPrice - pos.avgEntryPrice) * order.quantity - order.feeUsd;
-      this.realizedPnlUsd += realizedPnl;
-      this.dailyRealizedPnlUsd += realizedPnl;
-      this.cumulativeFeesUsd += order.feeUsd;
-      this.cumulativeSlippageUsd += order.slippageUsd;
+      this.realizedPnlUsd = Number((this.realizedPnlUsd + realizedPnl).toFixed(6));
+      this.dailyRealizedPnlUsd = Number((this.dailyRealizedPnlUsd + realizedPnl).toFixed(6));
+      this.cumulativeFeesUsd = Number((this.cumulativeFeesUsd + order.feeUsd).toFixed(6));
+      this.cumulativeSlippageUsd = Number((this.cumulativeSlippageUsd + order.slippageUsd).toFixed(6));
       const remaining = pos.quantity - order.quantity;
       if (remaining <= 1e-8) {
         delete this.positions[key];
@@ -563,6 +602,10 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         pos.realizedPnlUsd = Number((pos.realizedPnlUsd + realizedPnl).toFixed(2));
         pos.marketValueUsd = Number((pos.quantity * fillPrice).toFixed(2));
         pos.unrealizedPnlUsd = Number(((fillPrice - pos.avgEntryPrice) * pos.quantity).toFixed(2));
+        pos.unrealizedPnlPct =
+          pos.avgEntryPrice > 0 ? Number((((fillPrice - pos.avgEntryPrice) / pos.avgEntryPrice) * 100).toFixed(2)) : 0;
+        pos.priceProvenance = order.priceProvenance;
+        pos.priceTimestamp = order.priceTimestamp ?? null;
         pos.updatedAt = Date.now();
       }
     }
@@ -578,6 +621,9 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       slippageUsd: order.slippageUsd,
       realizedPnlUsd: Number(realizedPnl.toFixed(2)),
       strategyId: order.strategyId,
+      priceSource: order.priceSource,
+      priceProvenance: order.priceProvenance,
+      priceTimestamp: order.priceTimestamp ?? null,
       executedAt: Date.now(),
       executionMode: "PAPER_ONLY",
     };

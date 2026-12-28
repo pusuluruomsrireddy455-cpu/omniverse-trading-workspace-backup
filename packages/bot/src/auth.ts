@@ -144,21 +144,44 @@ export type AdminAuthenticator = {
  */
 export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
   const rateLimiter = new AuthRateLimiter();
-  const configuredHash = env.ADMIN_PASSWORD_HASH?.trim();
+  const rawHash = env.ADMIN_PASSWORD_HASH?.trim();
   const configuredPlaintext = env.ADMIN_PASSWORD?.trim();
+
+  // Safely strip symmetric surrounding quotes and normalize doubled "$$" escaping
+  // commonly introduced by secret managers / Docker Compose / dotenv loaders.
+  let configuredHash = rawHash;
+  if (configuredHash) {
+    if (
+      (configuredHash.startsWith('"') && configuredHash.endsWith('"')) ||
+      (configuredHash.startsWith("'") && configuredHash.endsWith("'"))
+    ) {
+      configuredHash = configuredHash.slice(1, -1).trim();
+    }
+    if (configuredHash.includes("$$")) {
+      configuredHash = configuredHash.replaceAll("$$", "$");
+    }
+  }
 
   let passwordHash: string | null = null;
   let reason: string | undefined;
 
   if (configuredHash) {
     const parts = configuredHash.split("$");
+    const validPrefix = parts[0] === SCRYPT_PREFIX;
     const validSalt = Boolean(parts[1]) && /^[0-9a-f]+$/i.test(parts[1]);
     const validHash =
       Boolean(parts[2]) && parts[2].length === SCRYPT_KEYLEN * 2 && /^[0-9a-f]+$/i.test(parts[2]);
-    if (parts.length === 3 && parts[0] === SCRYPT_PREFIX && validSalt && validHash) {
+    if (parts.length === 3 && validPrefix && validSalt && validHash) {
       passwordHash = configuredHash;
+    } else if (configuredPlaintext && rawHash === configuredPlaintext) {
+      reason =
+        "ADMIN_PASSWORD_HASH appears to contain a plaintext value matching ADMIN_PASSWORD instead of a scrypt$<saltHex>$<hashHex> hash. Remove ADMIN_PASSWORD_HASH (to use ADMIN_PASSWORD) or replace it with a generated scrypt hash.";
+    } else if (parts.length !== 3 || !validPrefix) {
+      reason = `ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>, got ${parts.length} '$'-separated part(s)). Remove ADMIN_PASSWORD_HASH or replace it with a valid scrypt hash.`;
+    } else if (!validSalt) {
+      reason = "ADMIN_PASSWORD_HASH format is invalid (salt segment must be non-empty hexadecimal).";
     } else {
-      reason = "ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>).";
+      reason = `ADMIN_PASSWORD_HASH format is invalid (hash segment must be ${SCRYPT_KEYLEN * 2} hexadecimal characters).`;
     }
   } else if (configuredPlaintext) {
     if (isWeakOrDefaultPassword(configuredPlaintext)) {
