@@ -297,12 +297,37 @@ class YahooPublicChartProvider implements MarketDataProvider {
         volume: Number(v),
       });
     }
+    const normalizedCandles = timeframe === "4h" ? aggregateCandlesByBucket(candles, TIMEFRAME_MS["4h"]) : candles;
     return {
-      candles: candles.slice(-Math.min(Math.max(limit, 20), 500)),
+      candles: normalizedCandles.slice(-Math.min(Math.max(limit, 20), 500)),
       provenance: "DELAYED" as const,
       source: "Yahoo Finance Public Chart Feed (delayed, read-only)",
     };
   }
+}
+
+function aggregateCandlesByBucket(candles: Candle[], bucketMs: number): Candle[] {
+  const buckets = new Map<number, Candle>();
+  for (const c of candles) {
+    const key = Math.floor(c.timestamp / bucketMs) * bucketMs;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        timestamp: key,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.volume += c.volume;
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
 /**
@@ -482,8 +507,11 @@ export class OmniDataEngine extends BaseOmniverseEngine {
   ];
   private cache = new Map<string, CacheEntry>();
   private cacheTtlMs = 60_000;
+  private maxCacheEntries = 200;
+  private maxRequestsPerMinute = 60;
   private cacheHits = 0;
   private cacheMisses = 0;
+  private rateLimitedCount = 0;
   private lastProviderStatus: Record<string, string> = {};
   private requestTimestamps: number[] = [];
 
@@ -530,10 +558,9 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       };
     }
 
-    // Track basic per-minute rate limit metric
+    // Track & enforce per-minute upstream rate limit (never blocks offline simulation or fresh cache)
     const now = Date.now();
     this.requestTimestamps = this.requestTimestamps.filter((ts) => now - ts < 60_000);
-    this.requestTimestamps.push(now);
 
     if (mode === "simulated") {
       const raw = generateSimulatedCandles(instrument.symbol, timeframe, limit, now);
@@ -568,6 +595,33 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     }
     this.cacheMisses += 1;
 
+    if (this.requestTimestamps.length >= this.maxRequestsPerMinute) {
+      this.rateLimitedCount += 1;
+      const stale = this.cache.get(cacheKey);
+      if (stale && stale.result.candles.length > 0) {
+        this.recordSuccess(performance.now() - started, "DEGRADED");
+        return {
+          ...stale.result,
+          provenance: "CACHED",
+          disclaimer: "Rate limit active; returning CACHED market data.",
+        };
+      }
+      this.recordError("RATE_LIMIT_EXCEEDED", new Error("Upstream market data rate limit exceeded"), true);
+      return {
+        symbol: instrument.symbol,
+        marketClass: instrument.marketClass,
+        timeframe,
+        source: "rate-limiter",
+        provenance: "UNAVAILABLE",
+        candles: [],
+        quality: validateAndNormalizeCandles([], timeframe, now).quality,
+        fetchedAt: now,
+        disclaimer: "Per-minute market-data quota reached. Retry shortly or switch explicitly to SIMULATED mode.",
+        error: "Rate limit exceeded.",
+      };
+    }
+    this.requestTimestamps.push(now);
+
     const provider = this.providers.find((p) => p.supports(instrument));
     if (provider) {
       try {
@@ -589,6 +643,10 @@ export class OmniDataEngine extends BaseOmniverseEngine {
                 ? "Public read-only market data. Informational only; paper execution enforced."
                 : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
           };
+          if (this.cache.size >= this.maxCacheEntries) {
+            const oldestKey = this.cache.keys().next().value;
+            if (oldestKey) this.cache.delete(oldestKey);
+          }
           this.cache.set(cacheKey, { result, expiresAt: now + this.cacheTtlMs });
           this.recordSuccess(performance.now() - started, "HEALTHY");
           return result;
@@ -635,6 +693,10 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       cacheHits: this.cacheHits,
       cacheMisses: this.cacheMisses,
       requestsLastMinute: this.requestTimestamps.length,
+      rateLimitPerMinute: this.maxRequestsPerMinute,
+      rateLimitedCount: this.rateLimitedCount,
+      binanceStatus: this.lastProviderStatus["binance-public-rest"] ?? "UNKNOWN",
+      yahooStatus: this.lastProviderStatus["yahoo-public-chart"] ?? "UNKNOWN",
     };
   }
 }

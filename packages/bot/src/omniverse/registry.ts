@@ -27,14 +27,21 @@ export class OmniverseRegistry {
   constructor(options?: { persist?: boolean }) {
     this.persistEnabled = options?.persist ?? true;
     const scheduleSave = () => this.schedulePersist();
+    const persistImmediate = () => {
+      if (this.saveTimer) {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+      }
+      this.persistNow();
+    };
 
     this.data = new OmniDataEngine();
     this.quant = new OmniQuantEngine();
     this.intelligence = new OmniIntelligenceEngine(this.quant, scheduleSave);
     this.predict = new OmniPredictEngine();
     this.backtest = new OmniBacktestEngine(this.quant, scheduleSave);
-    this.guard = new OmniGuardEngine(scheduleSave);
-    this.execute = new OmniExecuteEngine(this.data, this.guard, scheduleSave);
+    this.guard = new OmniGuardEngine(persistImmediate);
+    this.execute = new OmniExecuteEngine(this.data, this.guard, persistImmediate);
     this.performance = new OmniPerformanceEngine(this.execute, this.backtest, scheduleSave);
 
     this.engines = [

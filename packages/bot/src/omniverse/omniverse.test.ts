@@ -335,4 +335,316 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
     expect(overview.engineCount).toBe(8);
     expect(overview.engines.map((e) => e.code)).toEqual(["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]);
   });
+
+  it("Stage D: full E1->E8 pipeline, causal signal inputs, multi-timeframe, and accounting reconciliation", async () => {
+    const reg = createTestRegistry();
+    const m1h = await reg.data.getMarketSeries({ symbol: "BTC/USDT", timeframe: "1h", limit: 120, mode: "simulated" });
+    const m4h = await reg.data.getMarketSeries({ symbol: "BTC/USDT", timeframe: "4h", limit: 120, mode: "simulated" });
+    expect(m1h.provenance).toBe("SIMULATED");
+
+    // E2 multi-timeframe + momentum/ATR + limitations
+    const mtf = reg.intelligence.analyzeMultiTimeframe("BTC/USDT", [
+      { timeframe: "1h", candles: m1h.candles, provenance: m1h.provenance },
+      { timeframe: "4h", candles: m4h.candles, provenance: m4h.provenance },
+    ]);
+    expect(mtf.reports).toHaveLength(2);
+    expect(mtf.reports[0].limitations.length).toBeGreaterThan(0);
+    expect(mtf.reports[0].atr14Latest).toBeGreaterThan(0);
+    expect(mtf.reports[0].momentum10Latest).not.toBeNull();
+
+    // E3 causal signal events carry timestamp, strategyId, and indicator inputs
+    const sigOut = reg.quant.generateSignalEvents("EMA_CROSSOVER", m1h.candles, {});
+    expect(sigOut.events.length).toBeGreaterThan(0);
+    expect(sigOut.events[0].strategyId).toBe("EMA_CROSSOVER");
+    expect(sigOut.events[0].inputs.ema12).not.toBeNull();
+
+    // E4 prediction includes 95% band coverage
+    const fc = reg.predict.forecast("BTC/USDT", "1h", m1h.candles, m1h.provenance, 12);
+    expect(fc.evaluation.band95CoveragePct).not.toBeNull();
+
+    // E5 backtest non-negative cash & cross-split attribution note
+    const bt = reg.backtest.run({
+      symbol: "BTC/USDT",
+      timeframe: "1h",
+      strategyId: "EMA_CROSSOVER",
+      params: {},
+      initialCapital: 100_000,
+      positionSizePct: 100,
+      feeBps: 6,
+      slippageBps: 3,
+      spreadBps: 4,
+      outOfSamplePct: 25,
+      candles: m1h.candles,
+      provenance: m1h.provenance,
+      source: m1h.source,
+    });
+    expect(bt.limitations.some((l) => l.includes("in-sample"))).toBe(true);
+    expect(bt.equityCurve.every((p) => p.equity >= 0)).toBe(true);
+
+    // E6 FX duplicate fingerprint precision (1.0840 vs 1.0841 must NOT collide)
+    const fx1 = reg.guard.validateOrder({
+      symbol: "EUR/USD",
+      marketClass: "FOREX",
+      side: "BUY",
+      type: "LIMIT",
+      quantity: 1000,
+      price: 1.084,
+      portfolioEquity: 100_000,
+      peakEquity: 100_000,
+      dailyRealizedPnl: 0,
+      currentPositionNotional: 0,
+      totalOpenNotional: 0,
+    });
+    const fx2 = reg.guard.validateOrder({
+      symbol: "EUR/USD",
+      marketClass: "FOREX",
+      side: "BUY",
+      type: "LIMIT",
+      quantity: 1000,
+      price: 1.0841,
+      portfolioEquity: 100_000,
+      peakEquity: 100_000,
+      dailyRealizedPnl: 0,
+      currentPositionNotional: 0,
+      totalOpenNotional: 0,
+    });
+    expect(fx1.allowed).toBe(true);
+    expect(fx2.allowed).toBe(true);
+
+    // E6 SHA-256 tamper-evident audit chain
+    expect(reg.guard.verifyAuditChain().intact).toBe(true);
+
+    // E7 resting LIMIT reservation & auto-fill on markToMarket
+    const limBuy = reg.execute.submitOrder({
+      symbol: "ETH/USDT",
+      side: "BUY",
+      type: "LIMIT",
+      quantity: 5,
+      limitPrice: 1_900,
+      referencePrice: 2_000,
+      strategyId: "MANUAL_PAPER",
+    });
+    expect(limBuy.ok).toBe(true);
+    expect(limBuy.order?.status).toBe("OPEN");
+    // Auto-fill when market drops to limit price
+    reg.execute.markToMarket("ETH/USDT", 1_890);
+    const snapAfterFill = reg.execute.getSnapshot();
+    expect(snapAfterFill.openOrders).toHaveLength(0);
+    expect(snapAfterFill.positions.some((p) => p.symbol === "ETH/USDT" && p.quantity === 5)).toBe(true);
+
+    // E8 reconciliation & CSV formula injection neutralization
+    reg.performance.addJournalEntry({
+      symbol: "ETH/USDT",
+      strategyId: "=cmd|'/C calc'!A0",
+      title: "Injection test",
+      rationale: "Ensure formula prefixes are neutralized.",
+      outcome: "Safe",
+    });
+    const rep = reg.performance.getReport();
+    expect(rep.reconciliation.reconciled).toBe(true);
+    // Test CSV directly via a trade whose strategyId starts with '='
+    reg.execute.submitOrder({
+      symbol: "AAPL",
+      side: "BUY",
+      type: "MARKET",
+      quantity: 5,
+      referencePrice: 200,
+      strategyId: "=SUM(A1:A2)",
+    });
+    const csv = reg.performance.exportTradesCsv();
+    expect(csv).toContain("'=SUM(A1:A2)");
+  });
+
+  it("Stage D: persists paper orders, positions, kill switch, and audit chain across restart", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniverse-e2e-"));
+    const stateFile = path.join(tmpDir, "state.json");
+    const prevEnv = process.env.OMNIVERSE_STATE_PATH;
+    process.env.OMNIVERSE_STATE_PATH = stateFile;
+
+    try {
+      const reg1 = new OmniverseRegistry({ persist: true });
+      const buy = reg1.execute.submitOrder({
+        symbol: "BTC/USDT",
+        side: "BUY",
+        type: "MARKET",
+        quantity: 0.1,
+        referencePrice: 80_000,
+        strategyId: "EMA_CROSSOVER",
+      });
+      expect(buy.ok).toBe(true);
+      const rejected = reg1.execute.submitOrder({
+        symbol: "BTC/USDT",
+        side: "BUY",
+        type: "MARKET",
+        quantity: 0.5, // $40k: passes cash check, rejected by OMNI GUARD ($25k maxOrderNotionalUsd)
+        referencePrice: 80_000,
+        strategyId: "EMA_CROSSOVER",
+      });
+      expect(rejected.ok).toBe(false);
+      expect(rejected.code).toBe("ORDER_NOTIONAL_LIMIT");
+      reg1.guard.setKillSwitch(true, "Restart persistence check", "QA");
+      reg1.persistNow();
+
+      // Simulate cold restart with a brand new registry instance
+      const reg2 = new OmniverseRegistry({ persist: true });
+      const snap = reg2.execute.getSnapshot();
+      expect(snap.positions).toHaveLength(1);
+      expect(snap.positions[0].symbol).toBe("BTC/USDT");
+      expect(snap.positions[0].quantity).toBe(0.1);
+      expect(snap.orders.length).toBe(2);
+      expect(reg2.guard.getKillSwitch().engaged).toBe(true);
+      expect(reg2.guard.health().status).toBe("DEGRADED");
+      expect(reg2.guard.verifyAuditChain().intact).toBe(true);
+
+      // Verify kill switch still blocks new orders after restart
+      const blockedAfterRestart = reg2.execute.submitOrder({
+        symbol: "ETH/USDT",
+        side: "BUY",
+        type: "MARKET",
+        quantity: 1,
+        referencePrice: 2_000,
+      });
+      expect(blockedAfterRestart.ok).toBe(false);
+      expect(blockedAfterRestart.code).toBe("KILL_SWITCH_ACTIVE");
+
+      // Reconcile recovered performance report
+      const report = reg2.performance.getReport();
+      expect(report.reconciliation.reconciled).toBe(true);
+    } finally {
+      if (prevEnv === undefined) delete process.env.OMNIVERSE_STATE_PATH;
+      else process.env.OMNIVERSE_STATE_PATH = prevEnv;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Stage D: authenticated Fastify HTTP end-to-end pipeline (valid, invalid, rejected, kill-switch, export)", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const crypto = await import("node:crypto");
+    const { default: Fastify } = await import("fastify");
+    const { createAdminAuthenticator } = await import("../auth.js");
+    const { registerOmniverseRoutes } = await import("./routes.js");
+    const { getOmniverseRegistry } = await import("./registry.js");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omni-http-e2e-"));
+    const stateFile = path.join(tmpDir, "state.json");
+    const prevEnv = process.env.OMNIVERSE_STATE_PATH;
+    process.env.OMNIVERSE_STATE_PATH = stateFile;
+    const ephemSecret = `test-${crypto.randomBytes(18).toString("base64url")}`;
+    const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: ephemSecret });
+    const authHeader = { authorization: `Bearer ${ephemSecret}`, "content-type": "application/json" };
+
+    // Reset singleton registry cleanly before running isolated HTTP scenario
+    const reg = getOmniverseRegistry();
+    reg.guard.setKillSwitch(false, null, "QA");
+    reg.execute.resetAccount(100_000);
+
+    try {
+      const app = Fastify({ logger: false });
+      registerOmniverseRoutes(app, adminAuth);
+
+      // Unauthenticated & invalid credentials -> 401
+      expect(
+        (await app.inject({ method: "POST", url: "/api/omniverse/orders", payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05 } })).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/omniverse/orders",
+            headers: { authorization: "Bearer wrong-password-12345" },
+            payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05 },
+          })
+        ).statusCode,
+      ).toBe(401);
+
+      // Strict input validation & PAPER_TRADING_ONLY -> 400
+      for (const [body, expectedCode] of [
+        [{ symbol: "BTC/USDT", side: "SHORT", type: "MARKET", quantity: 0.05 }, "INVALID_SIDE"],
+        [{ symbol: "BTC/USDT", side: "BUY", type: "STOP", quantity: 0.05 }, "INVALID_TYPE"],
+        [{ symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: -1 }, "INVALID_QUANTITY"],
+        [{ symbol: "BTC/USDT", side: "BUY", type: "LIMIT", quantity: 0.05 }, "INVALID_LIMIT_PRICE"],
+        [{ symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05, mode: "LIVE" }, "PAPER_TRADING_ONLY"],
+      ] as const) {
+        const res = await app.inject({ method: "POST", url: "/api/omniverse/orders", headers: authHeader, payload: body });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().code).toBe(expectedCode);
+      }
+
+      // Approved BUY -> OMNI GUARD -> Fill -> Persist
+      const rBuy = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/orders",
+        headers: authHeader,
+        payload: { symbol: "ETH/USDT", side: "BUY", type: "MARKET", quantity: 2, referencePrice: 2000, strategyId: "EMA_CROSSOVER" },
+      });
+      expect(rBuy.statusCode).toBe(200);
+      expect(rBuy.json().order.status).toBe("FILLED");
+      expect(rBuy.json().order.executionMode).toBe("PAPER_ONLY");
+
+      // Rejected by OMNI GUARD ($40k > $25k limit)
+      const rRej = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/orders",
+        headers: authHeader,
+        payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.5, referencePrice: 80000 },
+      });
+      expect(rRej.statusCode).toBe(400);
+      expect(rRej.json().code).toBe("ORDER_NOTIONAL_LIMIT");
+
+      // Approved SELL closing round trip
+      const rSell = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/orders",
+        headers: authHeader,
+        payload: { symbol: "ETH/USDT", side: "SELL", type: "MARKET", quantity: 2, referencePrice: 2100, strategyId: "EMA_CROSSOVER" },
+      });
+      expect(rSell.statusCode).toBe(200);
+      expect(rSell.json().order.status).toBe("FILLED");
+
+      // Reconcile performance, verify audit hash chain, export CSV
+      const rPerf = await app.inject({ method: "GET", url: "/api/omniverse/performance" });
+      expect(rPerf.json().reconciliation.reconciled).toBe(true);
+      expect(rPerf.json().summary.closedRoundTrips).toBe(1);
+
+      const rRisk = await app.inject({ method: "GET", url: "/api/omniverse/risk" });
+      expect(rRisk.json().auditChain.intact).toBe(true);
+      expect(rRisk.json().auditChain.checkedEntries).toBeGreaterThanOrEqual(3);
+
+      const rCsv = await app.inject({ method: "GET", url: "/api/omniverse/export?format=csv" });
+      expect(rCsv.statusCode).toBe(200);
+      expect(rCsv.body.split("\n").length).toBe(3);
+
+      // Kill switch blocks new orders & persists immediately
+      const rKs = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/risk/kill-switch",
+        headers: authHeader,
+        payload: { engaged: true, reason: "E2E test stop" },
+      });
+      expect(rKs.statusCode).toBe(200);
+      const rBlocked = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/orders",
+        headers: authHeader,
+        payload: { symbol: "AAPL", side: "BUY", type: "MARKET", quantity: 1, referencePrice: 220 },
+      });
+      expect(rBlocked.statusCode).toBe(400);
+      expect(rBlocked.json().code).toBe("KILL_SWITCH_ACTIVE");
+
+      const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      expect(saved.paper.orders.length).toBe(4);
+      expect(saved.risk.killSwitch.engaged).toBe(true);
+
+      await app.close();
+    } finally {
+      if (prevEnv === undefined) delete process.env.OMNIVERSE_STATE_PATH;
+      else process.env.OMNIVERSE_STATE_PATH = prevEnv;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

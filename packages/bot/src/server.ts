@@ -8,6 +8,7 @@ import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import { appRouter } from "@opentrader/trpc";
 import { adminAuth, createContext } from "./trpc.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
+import { getOmniverseRegistry } from "./omniverse/registry.js";
 
 // Path to the current file
 const __filename = fileURLToPath(import.meta.url);
@@ -20,7 +21,9 @@ export type CreateServerOptions = {
 };
 
 const BLOCKED_PATH_PATTERN =
-  /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite|opentrader_data|omniverse-state\.json|pass|package\.json|bun\.lock|package-lock\.json)(\/|$|\?)/i;
+  /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite3?|.*\.pem|.*\.key|opentrader_data|omniverse-state\.json|opentrader-dev\.zip|docker-compose\.ya?ml|pass|package\.json|bun\.lock|package-lock\.json|.*\.(mov|mp4|mkv|avi|webm))(\/|$|\?)/i;
+
+const APPROVED_ASSET_EXT_PATTERN = /\.(png|jpe?g|webp|svg|ico)$/i;
 
 /**
  * Parse comma-separated ALLOWED_ORIGINS env var.
@@ -52,7 +55,7 @@ export const createServer = (params: CreateServerOptions) => {
   const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
   const allowedOrigins = parseAllowedOrigins();
 
-  // Block requests attempting path traversal or access to sensitive files
+  // Block requests attempting path traversal, unapproved asset types, or access to sensitive files
   fastify.addHook("onRequest", async (req, reply) => {
     const rawUrl = req.url || "";
     let decodedUrl = rawUrl;
@@ -68,6 +71,12 @@ export const createServer = (params: CreateServerOptions) => {
       decodedUrl.includes("\0") ||
       BLOCKED_PATH_PATTERN.test(decodedUrl)
     ) {
+      return reply.status(403).send({ error: "Forbidden" });
+    }
+
+    // Restrict /assets/aistudio/ strictly to explicitly approved static image extensions
+    const urlPath = decodedUrl.split("?")[0] || "";
+    if (urlPath.startsWith("/assets/aistudio/") && !APPROVED_ASSET_EXT_PATTERN.test(urlPath)) {
       return reply.status(403).send({ error: "Forbidden" });
     }
   });
@@ -149,6 +158,11 @@ export const createServer = (params: CreateServerOptions) => {
       await fastify.listen({ port: params.port, host: params.host });
     },
     close: async () => {
+      try {
+        getOmniverseRegistry().persistNow();
+      } catch {
+        // Best-effort flush on shutdown
+      }
       await fastify.close();
     },
   };

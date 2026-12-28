@@ -178,7 +178,7 @@ export class OmniBacktestEngine extends BaseOmniverseEngine {
           const grossNotional = qty * execPrice;
           const fee = grossNotional * feeRate;
           const slipCost = qty * (execPrice - c.close);
-          cash -= grossNotional + fee;
+          cash = Math.max(0, cash - (grossNotional + fee));
           positionQty = qty;
           entryPrice = execPrice;
           entryFee = fee;
@@ -278,6 +278,7 @@ export class OmniBacktestEngine extends BaseOmniverseEngine {
           ? "Dataset is mathematically SIMULATED; use for engine/logic verification only."
           : `Data provenance is ${config.provenance}; intraday liquidity and order-book depth are not modeled.`,
         "No survivorship-bias correction or multi-asset correlation limits applied in single-asset runs.",
+        "Trades opened in-sample and closed out-of-sample are attributed to the segment in which they close.",
       ],
       executedAt: Date.now(),
     };

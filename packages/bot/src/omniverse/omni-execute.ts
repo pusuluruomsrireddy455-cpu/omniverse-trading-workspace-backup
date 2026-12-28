@@ -188,16 +188,65 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     };
   }
 
+  private getReservedBuyCashUsd(): number {
+    return this.orders
+      .filter((o) => o.status === "OPEN" && o.side === "BUY")
+      .reduce((sum, o) => {
+        const px = o.limitPrice ?? 0;
+        return sum + o.quantity * px * (1 + PAPER_FEE_BPS / 10_000);
+      }, 0);
+  }
+
+  private getReservedSellQty(symbol: string): number {
+    const key = symbol.toUpperCase();
+    return this.orders
+      .filter((o) => o.status === "OPEN" && o.side === "SELL" && o.symbol.toUpperCase() === key)
+      .reduce((sum, o) => sum + o.quantity, 0);
+  }
+
   markToMarket(symbol: string, lastPrice: number) {
     if (!Number.isFinite(lastPrice) || lastPrice <= 0) return;
-    const pos = this.positions[symbol.toUpperCase()];
-    if (!pos) return;
-    pos.lastPrice = lastPrice;
-    pos.marketValueUsd = Number((pos.quantity * lastPrice).toFixed(2));
-    pos.unrealizedPnlUsd = Number(((lastPrice - pos.avgEntryPrice) * pos.quantity).toFixed(2));
-    pos.unrealizedPnlPct =
-      pos.avgEntryPrice > 0 ? Number((((lastPrice - pos.avgEntryPrice) / pos.avgEntryPrice) * 100).toFixed(2)) : 0;
-    pos.updatedAt = Date.now();
+    const key = symbol.toUpperCase();
+    let changed = false;
+
+    // Fill any resting OPEN LIMIT orders that have become marketable at the observed price
+    const openMatching = this.orders.filter(
+      (o) => o.status === "OPEN" && o.type === "LIMIT" && o.symbol.toUpperCase() === key && o.limitPrice !== null,
+    );
+    for (const openOrder of openMatching) {
+      if (this.guardEngine.getKillSwitch().engaged) break;
+      const marketable =
+        (openOrder.side === "BUY" && (openOrder.limitPrice as number) >= lastPrice) ||
+        (openOrder.side === "SELL" && (openOrder.limitPrice as number) <= lastPrice);
+      if (!marketable) continue;
+      if (openOrder.side === "BUY") {
+        const needed = openOrder.quantity * (openOrder.limitPrice as number) * (1 + PAPER_FEE_BPS / 10_000);
+        if (needed > this.cashUsd) continue;
+      } else {
+        const held = this.positions[key]?.quantity ?? 0;
+        if (held < openOrder.quantity) continue;
+      }
+      const filled = this.adapter.submit(openOrder, lastPrice);
+      if (filled.status === "FILLED" && filled.filledPrice !== null) {
+        Object.assign(openOrder, filled);
+        this.applyFill(openOrder, openOrder.marketClass);
+        this.recordEquityPoint();
+        changed = true;
+      }
+    }
+
+    const pos = this.positions[key];
+    if (pos) {
+      pos.lastPrice = lastPrice;
+      pos.marketValueUsd = Number((pos.quantity * lastPrice).toFixed(2));
+      pos.unrealizedPnlUsd = Number(((lastPrice - pos.avgEntryPrice) * pos.quantity).toFixed(2));
+      pos.unrealizedPnlPct =
+        pos.avgEntryPrice > 0 ? Number((((lastPrice - pos.avgEntryPrice) / pos.avgEntryPrice) * 100).toFixed(2)) : 0;
+      pos.updatedAt = Date.now();
+    }
+    if (changed) {
+      this.onStateChange?.();
+    }
   }
 
   submitOrder(request: PaperOrderRequest): { ok: boolean; order?: PaperOrder; error?: string; code?: string } {
@@ -239,27 +288,38 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     const validationPrice =
       request.type === "LIMIT" && request.limitPrice && request.limitPrice > 0 ? request.limitPrice : refPrice;
 
-    // 1. Check virtual cash / position sufficiency before fill
+    // 1. Check available virtual cash / position sufficiency (accounting for OPEN resting LIMIT orders)
     const existingPos = this.positions[instrument.symbol.toUpperCase()];
+    const reservedBuyCash = this.getReservedBuyCashUsd();
+    const availableCash = Math.max(0, this.cashUsd - reservedBuyCash);
     if (request.side === "BUY") {
       const estCost = quantity * validationPrice * (1 + (PAPER_FEE_BPS + PAPER_SLIPPAGE_BPS) / 10_000);
-      if (estCost > this.cashUsd) {
+      if (estCost > availableCash) {
         return {
           ok: false,
           code: "INSUFFICIENT_PAPER_CASH",
-          error: `Insufficient paper cash ($${this.cashUsd.toFixed(2)} available, ~$${estCost.toFixed(2)} required).`,
+          error: `Insufficient available paper cash ($${availableCash.toFixed(2)} free after $${reservedBuyCash.toFixed(2)} reserved, ~$${estCost.toFixed(2)} required).`,
         };
       }
-    } else if (!existingPos || existingPos.quantity < quantity) {
-      return {
-        ok: false,
-        code: "INSUFFICIENT_POSITION",
-        error: `Insufficient paper position for ${instrument.symbol} (${existingPos?.quantity ?? 0} held, ${quantity} requested).`,
-      };
+    } else {
+      const availableQty = Math.max(0, (existingPos?.quantity ?? 0) - this.getReservedSellQty(instrument.symbol));
+      if (!existingPos || availableQty < quantity) {
+        return {
+          ok: false,
+          code: "INSUFFICIENT_POSITION",
+          error: `Insufficient available paper position for ${instrument.symbol} (${availableQty} free, ${quantity} requested).`,
+        };
+      }
     }
 
     // 2. Mandatory fail-closed OMNI GUARD validation (cannot be bypassed)
     const equity = this.getEquity();
+    const openBuyNotional = this.orders
+      .filter((o) => o.status === "OPEN" && o.side === "BUY")
+      .reduce((sum, o) => sum + o.quantity * (o.limitPrice ?? 0), 0);
+    const openPosBuyNotional = this.orders
+      .filter((o) => o.status === "OPEN" && o.side === "BUY" && o.symbol.toUpperCase() === instrument.symbol.toUpperCase())
+      .reduce((sum, o) => sum + o.quantity * (o.limitPrice ?? 0), 0);
     const riskCheck = this.guardEngine.validateOrder({
       symbol: instrument.symbol,
       marketClass: instrument.marketClass,
@@ -270,8 +330,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       portfolioEquity: equity,
       peakEquity: this.peakEquityUsd,
       dailyRealizedPnl: this.dailyRealizedPnlUsd,
-      currentPositionNotional: existingPos ? existingPos.quantity * existingPos.lastPrice : 0,
-      totalOpenNotional: this.getTotalOpenNotional(),
+      currentPositionNotional: (existingPos ? existingPos.quantity * existingPos.lastPrice : 0) + openPosBuyNotional,
+      totalOpenNotional: this.getTotalOpenNotional() + openBuyNotional,
       strategyId: request.strategyId,
     });
 
@@ -367,6 +427,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         prev.lastPrice = fillPrice;
         prev.marketValueUsd = Number((prev.quantity * fillPrice).toFixed(2));
         prev.unrealizedPnlUsd = Number(((fillPrice - prev.avgEntryPrice) * prev.quantity).toFixed(2));
+        prev.unrealizedPnlPct =
+          prev.avgEntryPrice > 0 ? Number((((fillPrice - prev.avgEntryPrice) / prev.avgEntryPrice) * 100).toFixed(2)) : 0;
         prev.updatedAt = Date.now();
       }
     } else {

@@ -400,6 +400,48 @@ export class OmniQuantEngine extends BaseOmniverseEngine {
     return { signals, resolvedParams: resolved };
   }
 
+  generateSignalEvents(
+    strategyId: StrategyId,
+    candles: Candle[],
+    rawParams: Record<string, number> = {},
+  ) {
+    const { signals, resolvedParams } = this.generateSignals(strategyId, candles, rawParams);
+    const indicators = this.computeIndicators(candles);
+    const events: Array<{
+      strategyId: StrategyId;
+      timestamp: number;
+      signal: "BUY" | "SELL";
+      price: number;
+      barIndex: number;
+      inputs: Record<string, number | null>;
+    }> = [];
+
+    const round = (v: number | null) => (v === null || !Number.isFinite(v) ? null : Number(v.toFixed(6)));
+    for (let i = 0; i < candles.length; i += 1) {
+      const sig = signals[i];
+      if (sig === "BUY" || sig === "SELL") {
+        events.push({
+          strategyId,
+          timestamp: candles[i].timestamp,
+          signal: sig,
+          price: candles[i].close,
+          barIndex: i,
+          inputs: {
+            ema12: round(indicators.ema12[i]),
+            ema26: round(indicators.ema26[i]),
+            rsi14: round(indicators.rsi14[i]),
+            macdHistogram: round(indicators.macd.histogram[i]),
+            bbUpper: round(indicators.bollinger.upper[i]),
+            bbMiddle: round(indicators.bollinger.middle[i]),
+            atr14: round(indicators.atr14[i]),
+            zScore20: round(indicators.zScore20[i]),
+          },
+        });
+      }
+    }
+    return { signals, resolvedParams, events };
+  }
+
   protected getMetrics() {
     return {
       strategiesRegistered: STRATEGY_LIBRARY.length,

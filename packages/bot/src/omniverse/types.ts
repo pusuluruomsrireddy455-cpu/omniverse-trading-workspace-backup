@@ -90,6 +90,7 @@ export interface EngineSnapshot {
   invocationCount: number;
   errorCount: number;
   lastLatencyMs: number | null;
+  avgLatencyMs: number | null;
   metrics: Record<string, number | string | boolean | null>;
   recentErrors: EngineErrorRecord[];
   interfaces: {
@@ -198,9 +199,12 @@ export interface IntelligenceReport {
   volatilityAnnualizedPct: number;
   rsi14Latest: number | null;
   zScore20Latest: number | null;
+  momentum10Latest: number | null;
+  atr14Latest: number | null;
   supportLevels: number[];
   resistanceLevels: number[];
   keyObservations: string[];
+  limitations: string[];
   stats: StatisticalSummary | null;
   evaluatedAt: number;
 }
@@ -231,6 +235,7 @@ export interface ForecastResult {
     mae: number | null;
     rmse: number | null;
     band68CoveragePct: number | null;
+    band95CoveragePct: number | null;
   };
   generatedAt: number;
   disclaimer: string;
@@ -344,6 +349,8 @@ export interface RiskAuditEntry {
   side: OrderSide | null;
   notionalUsd: number | null;
   reason: string;
+  prevHash?: string;
+  entryHash?: string;
 }
 
 export interface RiskValidationRequest {

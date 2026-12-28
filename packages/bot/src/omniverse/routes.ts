@@ -96,6 +96,79 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     return registry.getHealthOverview();
   });
 
+  // Real backend-aggregated event stream (no fake looping activity)
+  fastify.get("/api/omniverse/events", async () => {
+    type StreamEvent = {
+      id: string;
+      timestamp: number;
+      source: string;
+      severity: "INFO" | "SUCCESS" | "WARN" | "CRITICAL";
+      code: string;
+      message: string;
+    };
+    const events: StreamEvent[] = [];
+
+    for (const a of registry.guard.getAuditLog(20)) {
+      events.push({
+        id: `evt_${a.id}`,
+        timestamp: a.timestamp,
+        source: "OMNI GUARD",
+        severity:
+          a.decision === "REJECTED" || a.decision === "KILL_SWITCH"
+            ? "CRITICAL"
+            : a.decision === "ALLOWED"
+            ? "SUCCESS"
+            : "WARN",
+        code: a.code,
+        message: a.reason,
+      });
+    }
+
+    const snap = registry.execute.getSnapshot();
+    for (const o of snap.orders.slice(0, 12)) {
+      events.push({
+        id: `evt_${o.id}`,
+        timestamp: o.updatedAt,
+        source: "OMNI EXECUTE",
+        severity: o.status === "FILLED" ? "SUCCESS" : o.status === "REJECTED" ? "CRITICAL" : "INFO",
+        code: `ORDER_${o.status}`,
+        message: `${o.side} ${o.quantity} ${o.symbol} (${o.type})${o.filledPrice ? ` filled @ ${o.filledPrice}` : ""}`,
+      });
+    }
+
+    for (const b of registry.backtest.getHistory().slice(0, 6)) {
+      events.push({
+        id: `evt_${b.id}`,
+        timestamp: b.executedAt,
+        source: "OMNI BACKTEST",
+        severity: "INFO",
+        code: "SIM_COMPLETE",
+        message: `${b.strategyName} on ${b.symbol} (${b.timeframe}, ${b.provenance}): ${b.metrics.totalReturnPct >= 0 ? "+" : ""}${b.metrics.totalReturnPct}%`,
+      });
+    }
+
+    for (const eng of registry.getAllSnapshots()) {
+      for (const err of eng.recentErrors.slice(0, 3)) {
+        events.push({
+          id: `evt_${eng.code}_${err.timestamp}`,
+          timestamp: err.timestamp,
+          source: eng.name,
+          severity: "WARN",
+          code: err.code,
+          message: err.message,
+        });
+      }
+    }
+
+    events.sort((a, b) => b.timestamp - a.timestamp);
+    return {
+      events: events.slice(0, 35),
+      count: events.length,
+      paperTradingOnly: true,
+      timestamp: Date.now(),
+    };
+  });
+
   fastify.get("/api/omniverse/instruments", async (req) => {
     const q = (req.query ?? {}) as Record<string, unknown>;
     const market =
@@ -148,16 +221,97 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
     const series = await registry.data.getMarketSeries({ symbol, timeframe, limit: 120, mode });
     const report = registry.intelligence.analyze(series.symbol, timeframe, series.candles, series.provenance);
+    let multiTimeframe = null;
+    if (q.multiTimeframe === "true") {
+      const tfs: Timeframe[] = ["15m", "1h", "4h", "1d"];
+      const allSeries = await Promise.all(
+        tfs.map(async (tf) => {
+          const s = await registry.data.getMarketSeries({ symbol, timeframe: tf, limit: 120, mode });
+          return { timeframe: tf, candles: s.candles, provenance: s.provenance };
+        }),
+      );
+      multiTimeframe = registry.intelligence.analyzeMultiTimeframe(series.symbol, allSeries);
+    }
     return {
       report,
+      multiTimeframe,
       notes: registry.intelligence.getNotes(q.allNotes === "true" ? undefined : series.symbol),
       allNotes: registry.intelligence.getNotes(),
     };
   });
 
-  // --- Engine 3: Strategy Library ---
+  // --- Engine 3: Strategy Library & Signal History ---
   fastify.get("/api/omniverse/strategies", async () => {
     return { strategies: registry.quant.listStrategies() };
+  });
+
+  fastify.get("/api/omniverse/signals", async (req) => {
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const symbol = typeof q.symbol === "string" && q.symbol.trim() ? q.symbol.trim() : "BTC/USDT";
+    const timeframe = parseTimeframe(q.timeframe, "1h");
+    const mode = parseMode(q.mode);
+    const strategyId =
+      typeof q.strategyId === "string" && VALID_STRATEGIES.includes(q.strategyId as StrategyId)
+        ? (q.strategyId as StrategyId)
+        : "EMA_CROSSOVER";
+
+    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit: 180, mode });
+    if (series.candles.length < 30) {
+      return {
+        symbol: series.symbol,
+        timeframe,
+        strategyId,
+        provenance: series.provenance,
+        signals: [],
+        resolvedParams: {},
+      };
+    }
+
+    const { resolvedParams, events } = registry.quant.generateSignalEvents(strategyId, series.candles, {});
+
+    return {
+      symbol: series.symbol,
+      timeframe,
+      strategyId,
+      provenance: series.provenance,
+      resolvedParams,
+      barCount: series.candles.length,
+      buyCount: events.filter((e) => e.signal === "BUY").length,
+      sellCount: events.filter((e) => e.signal === "SELL").length,
+      signals: [...events].reverse().slice(0, 40),
+    };
+  });
+
+  // --- Safe read-only platform settings & security posture ---
+  fastify.get("/api/omniverse/settings", async () => {
+    const overview = registry.getHealthOverview();
+    return {
+      platform: "OMNIVERSE TRADING",
+      edition: "Institutional Quantitative Terminal",
+      license: "Apache-2.0 (OpenTrader core preserved)",
+      paperTradingOnly: true,
+      liveTradingAllowed: false,
+      adminAuthEnabled: adminAuth.enabled,
+      killSwitchEngaged: overview.killSwitchEngaged,
+      engineCount: overview.engineCount,
+      instrumentCount: registry.data.listInstruments().length,
+      divisions: [
+        { id: "PROPRIETARY_TRADING", name: "Omniverse Proprietary Trading", scope: "Quant research, backtesting, risk-adjusted paper execution" },
+        { id: "FINANCIAL_TECHNOLOGY", name: "Omniverse Financial Technology", scope: "Institutional terminal, data pipelines, analytics & reporting" },
+      ],
+      securityPosture: {
+        authScheme: "scrypt + timingSafeEqual + per-IP rate limiter",
+        failClosedAuth: true,
+        browserCredentialStorage: "In-memory tab state only (no localStorage)",
+        exchangeMode: "PaperExchange enforced (no real API keys accepted)",
+        riskGate: "OMNI GUARD independent pre-trade validation",
+      },
+      marketProviders: [
+        { id: "binance-public-rest", assetClass: "CRYPTO", type: "Public read-only REST (LIVE)" },
+        { id: "yahoo-public-chart", assetClass: "NSE_BSE / INTL_EQUITIES / FOREX", type: "Public chart API (DELAYED)" },
+        { id: "deterministic-sim", assetClass: "ALL", type: "Offline mathematical generator (SIMULATED)" },
+      ],
+    };
   });
 
   // --- Engine 4: Statistical Forecast ---
@@ -199,11 +353,20 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     const limit = parseLimit(body.limit, 220);
 
     const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
-    if (series.candles.length < 30) {
+    let btCandles = series.candles;
+    if (typeof body.startDate === "string" && body.startDate.trim()) {
+      const startMs = Date.parse(body.startDate);
+      if (Number.isFinite(startMs)) btCandles = btCandles.filter((c) => c.timestamp >= startMs);
+    }
+    if (typeof body.endDate === "string" && body.endDate.trim()) {
+      const endMs = Date.parse(body.endDate) + 86_399_999;
+      if (Number.isFinite(endMs)) btCandles = btCandles.filter((c) => c.timestamp <= endMs);
+    }
+    if (btCandles.length < 30) {
       return reply.status(422).send({
         ok: false,
         provenance: series.provenance,
-        error: "Insufficient validated candles to execute backtest. Switch to SIMULATED mode if public feeds are unreachable.",
+        error: "Insufficient validated candles in selected range (minimum 30 required). Clear dates or switch to SIMULATED mode.",
       });
     }
 
@@ -230,7 +393,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
       slippageBps: clamp(body.slippageBps, 0, 100, 3),
       spreadBps: clamp(body.spreadBps, 0, 100, 4),
       outOfSamplePct: clamp(body.outOfSamplePct, 0, 50, 25),
-      candles: series.candles,
+      candles: btCandles,
       provenance: series.provenance,
       source: series.source,
     });
@@ -259,6 +422,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
         drawdownPct: snap.drawdownPct,
         dailyRealizedPnlUsd: snap.dailyRealizedPnlUsd,
       },
+      auditChain: registry.guard.verifyAuditChain(),
       auditLog: registry.guard.getAuditLog(60),
     };
   });
@@ -289,13 +453,33 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
   fastify.post("/api/omniverse/orders", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const side: OrderSide = body.side === "SELL" ? "SELL" : "BUY";
-    const type: OrderType = body.type === "LIMIT" ? "LIMIT" : "MARKET";
+    const rawSide = typeof body.side === "string" ? body.side.toUpperCase() : "";
+    const rawType = typeof body.type === "string" ? body.type.toUpperCase() : "";
+    if (rawSide !== "BUY" && rawSide !== "SELL") {
+      return reply.status(400).send({ ok: false, code: "INVALID_SIDE", error: "Order side must be BUY or SELL." });
+    }
+    if (rawType !== "MARKET" && rawType !== "LIMIT") {
+      return reply.status(400).send({ ok: false, code: "INVALID_TYPE", error: "Order type must be MARKET or LIMIT." });
+    }
+    const side: OrderSide = rawSide;
+    const type: OrderType = rawType;
     const symbol = typeof body.symbol === "string" ? body.symbol.trim() : "";
+    if (!symbol) {
+      return reply.status(400).send({ ok: false, code: "INVALID_SYMBOL", error: "Order symbol is required." });
+    }
     const quantity = Number(body.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return reply.status(400).send({ ok: false, code: "INVALID_QUANTITY", error: "Order quantity must be a positive finite number." });
+    }
     const limitPrice = body.limitPrice !== undefined && body.limitPrice !== "" ? Number(body.limitPrice) : undefined;
+    if (type === "LIMIT" && (limitPrice === undefined || !Number.isFinite(limitPrice) || limitPrice <= 0)) {
+      return reply.status(400).send({ ok: false, code: "INVALID_LIMIT_PRICE", error: "LIMIT orders require a positive finite limitPrice." });
+    }
     const referencePrice =
       body.referencePrice !== undefined && body.referencePrice !== "" ? Number(body.referencePrice) : undefined;
+    if (referencePrice !== undefined && (!Number.isFinite(referencePrice) || referencePrice <= 0)) {
+      return reply.status(400).send({ ok: false, code: "INVALID_REFERENCE_PRICE", error: "referencePrice must be a positive finite number." });
+    }
 
     const outcome = registry.execute.submitOrder({
       symbol,

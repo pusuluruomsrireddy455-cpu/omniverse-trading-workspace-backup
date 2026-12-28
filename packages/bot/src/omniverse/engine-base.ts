@@ -24,11 +24,14 @@ export abstract class BaseOmniverseEngine implements EngineContract {
   protected invocationCount = 0;
   protected errorCount = 0;
   protected lastLatencyMs: number | null = null;
+  protected totalLatencyMs = 0;
   protected recentErrors: EngineErrorRecord[] = [];
 
   protected recordSuccess(latencyMs: number, status?: EngineHealthStatus) {
+    const clean = Math.max(0, latencyMs);
     this.invocationCount += 1;
-    this.lastLatencyMs = Math.max(0, Math.round(latencyMs * 100) / 100);
+    this.totalLatencyMs += clean;
+    this.lastLatencyMs = Math.round(clean * 100) / 100;
     this.lastUpdated = Date.now();
     if (status) {
       this.status = status;
@@ -58,6 +61,10 @@ export abstract class BaseOmniverseEngine implements EngineContract {
   protected abstract getMetrics(): Record<string, number | string | boolean | null>;
 
   health(): EngineSnapshot {
+    const avgLatencyMs =
+      this.invocationCount > 0
+        ? Math.round((this.totalLatencyMs / this.invocationCount) * 100) / 100
+        : null;
     return {
       id: this.id,
       code: this.code,
@@ -69,6 +76,7 @@ export abstract class BaseOmniverseEngine implements EngineContract {
       invocationCount: this.invocationCount,
       errorCount: this.errorCount,
       lastLatencyMs: this.lastLatencyMs,
+      avgLatencyMs,
       metrics: this.getMetrics(),
       recentErrors: this.recentErrors.slice(0, 5),
       interfaces: {

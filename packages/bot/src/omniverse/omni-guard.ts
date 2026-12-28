@@ -59,6 +59,7 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
         updatedAt: data.killSwitch.updatedAt || Date.now(),
         updatedBy: data.killSwitch.updatedBy || "system",
       };
+      this.status = this.killSwitch.engaged ? "DEGRADED" : "HEALTHY";
     }
     if (Array.isArray(data.auditLog)) {
       this.auditLog = data.auditLog.slice(0, MAX_AUDIT_ENTRIES);
@@ -135,12 +136,61 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
     return this.auditLog.slice(0, Math.min(Math.max(limit, 1), MAX_AUDIT_ENTRIES));
   }
 
-  private appendAudit(entry: Omit<RiskAuditEntry, "id" | "timestamp">): string {
+  private computeAuditHash(entry: Omit<RiskAuditEntry, "entryHash">): string {
+    const payload = [
+      entry.prevHash ?? "GENESIS",
+      entry.id,
+      entry.timestamp,
+      entry.decision,
+      entry.code,
+      entry.symbol ?? "",
+      entry.side ?? "",
+      entry.notionalUsd ?? "",
+      entry.reason,
+    ].join("|");
+    return crypto.createHash("sha256").update(payload).digest("hex");
+  }
+
+  verifyAuditChain(): { intact: boolean; checkedEntries: number; brokenAtId: string | null } {
+    const chained = this.auditLog.filter((e) => typeof e.entryHash === "string");
+    if (chained.length === 0) return { intact: true, checkedEntries: 0, brokenAtId: null };
+    // auditLog is newest-first; validate links from newest back toward older chained entries
+    for (let i = 0; i < chained.length; i += 1) {
+      const curr = chained[i];
+      const expected = this.computeAuditHash({
+        id: curr.id,
+        timestamp: curr.timestamp,
+        decision: curr.decision,
+        code: curr.code,
+        symbol: curr.symbol,
+        side: curr.side,
+        notionalUsd: curr.notionalUsd,
+        reason: curr.reason,
+        prevHash: curr.prevHash,
+      });
+      if (curr.entryHash !== expected) {
+        return { intact: false, checkedEntries: i + 1, brokenAtId: curr.id };
+      }
+      if (i + 1 < chained.length && curr.prevHash && curr.prevHash !== chained[i + 1].entryHash) {
+        return { intact: false, checkedEntries: i + 1, brokenAtId: curr.id };
+      }
+    }
+    return { intact: true, checkedEntries: chained.length, brokenAtId: null };
+  }
+
+  private appendAudit(entry: Omit<RiskAuditEntry, "id" | "timestamp" | "prevHash" | "entryHash">): string {
     const id = `rsk_${crypto.randomUUID().slice(0, 8)}`;
-    this.auditLog.unshift({
+    const prevHash = this.auditLog[0]?.entryHash ?? "GENESIS";
+    const base: Omit<RiskAuditEntry, "entryHash"> = {
       id,
       timestamp: Date.now(),
       ...entry,
+      prevHash,
+    };
+    const entryHash = this.computeAuditHash(base);
+    this.auditLog.unshift({
+      ...base,
+      entryHash,
     });
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog.length = MAX_AUDIT_ENTRIES;
@@ -259,7 +309,11 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
           this.recentOrderFingerprints.delete(k);
         }
       }
-      const fp = `${req.symbol}|${req.side}|${req.type}|${req.quantity.toFixed(6)}|${req.price.toFixed(2)}`;
+      if (this.recentOrderFingerprints.size > 1000) {
+        const oldestKey = this.recentOrderFingerprints.keys().next().value;
+        if (oldestKey) this.recentOrderFingerprints.delete(oldestKey);
+      }
+      const fp = `${req.symbol}|${req.side}|${req.type}|${req.quantity.toFixed(6)}|${req.price.toFixed(6)}`;
       const lastSeen = this.recentOrderFingerprints.get(fp);
       if (lastSeen && now - lastSeen <= this.limits.duplicateWindowMs) {
         return reject(

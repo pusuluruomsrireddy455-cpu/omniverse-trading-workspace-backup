@@ -5,7 +5,8 @@ import type { OmniExecuteEngine } from "./omni-execute.js";
 import type { JournalEntry } from "./types.js";
 
 function csvEscape(value: string | number | null | undefined): string {
-  const s = value == null ? "" : String(value);
+  const raw = value == null ? "" : String(value);
+  const s = typeof value === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -113,6 +114,49 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
       executedAt: b.executedAt,
     }));
 
+    // Compute peak-to-trough drawdown series from actual equity history
+    let peakEq = snap.initialCashUsd;
+    const drawdownHistory = snap.equityHistory.map((pt) => {
+      if (pt.equity > peakEq) peakEq = pt.equity;
+      const ddPct = peakEq > 0 ? ((peakEq - pt.equity) / peakEq) * 100 : 0;
+      return {
+        timestamp: pt.timestamp,
+        equity: pt.equity,
+        drawdownPct: Number(ddPct.toFixed(2)),
+      };
+    });
+
+    // Group daily realized P&L & return % by UTC day from actual executions
+    const dailyMap = new Map<string, { date: string; realizedPnlUsd: number; trades: number; feesUsd: number }>();
+    for (const t of snap.trades) {
+      const date = new Date(t.executedAt).toISOString().slice(0, 10);
+      const row = dailyMap.get(date) ?? { date, realizedPnlUsd: 0, trades: 0, feesUsd: 0 };
+      row.realizedPnlUsd += t.realizedPnlUsd;
+      row.feesUsd += t.feeUsd;
+      row.trades += 1;
+      dailyMap.set(date, row);
+    }
+    const dailyReturns = Array.from(dailyMap.values())
+      .sort((a, b) => (a.date < b.date ? 1 : -1))
+      .map((d) => ({
+        ...d,
+        realizedPnlUsd: Number(d.realizedPnlUsd.toFixed(2)),
+        feesUsd: Number(d.feesUsd.toFixed(2)),
+        returnPct:
+          snap.initialCashUsd > 0 ? Number(((d.realizedPnlUsd / snap.initialCashUsd) * 100).toFixed(2)) : 0,
+      }));
+
+    const winLossDistribution = {
+      wins: wins.length,
+      losses: losses.length,
+      avgWinUsd: wins.length > 0 ? Number((grossProfit / wins.length).toFixed(2)) : 0,
+      avgLossUsd: losses.length > 0 ? Number((losses.reduce((s, t) => s + t.realizedPnlUsd, 0) / losses.length).toFixed(2)) : 0,
+      largestWinUsd: wins.length > 0 ? Number(Math.max(...wins.map((t) => t.realizedPnlUsd)).toFixed(2)) : 0,
+      largestLossUsd: losses.length > 0 ? Number(Math.min(...losses.map((t) => t.realizedPnlUsd)).toFixed(2)) : 0,
+      grossProfitUsd: Number(grossProfit.toFixed(2)),
+      grossLossUsd: Number(grossLoss.toFixed(2)),
+    };
+
     this.reportsGenerated += 1;
     this.recordSuccess(performance.now() - started);
 
@@ -149,6 +193,20 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
       })),
       strategyComparison: backtests,
       equityHistory: snap.equityHistory,
+      drawdownHistory,
+      dailyReturns,
+      winLossDistribution,
+      reconciliation: (() => {
+        const buyFees = snap.trades.filter((t) => t.side === "BUY").reduce((s, t) => s + t.feeUsd, 0);
+        const expectedEquity = snap.initialCashUsd + snap.realizedPnlUsd + snap.unrealizedPnlUsd - buyFees;
+        const discrepancyUsd = Number((snap.equityUsd - expectedEquity).toFixed(2));
+        return {
+          expectedEquityUsd: Number(expectedEquity.toFixed(2)),
+          actualEquityUsd: snap.equityUsd,
+          discrepancyUsd,
+          reconciled: Math.abs(discrepancyUsd) <= 1.0,
+        };
+      })(),
       journal: this.journal,
     };
   }

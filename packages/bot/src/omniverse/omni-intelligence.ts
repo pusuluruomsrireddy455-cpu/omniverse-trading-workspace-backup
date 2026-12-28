@@ -119,9 +119,15 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
         volatilityAnnualizedPct: 0,
         rsi14Latest: null,
         zScore20Latest: null,
+        momentum10Latest: null,
+        atr14Latest: null,
         supportLevels: [],
         resistanceLevels: [],
         keyObservations: ["Minimum 30 validated candles required for regime classification."],
+        limitations: [
+          "Insufficient OHLCV history prevents reliable regime or volatility classification.",
+          "Technical observations are descriptive and do not guarantee future price movement.",
+        ],
         stats: null,
         evaluatedAt: Date.now(),
       };
@@ -135,6 +141,8 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
     const ema26 = indicators.ema26[lastIdx];
     const rsi14 = indicators.rsi14[lastIdx];
     const zScore20 = indicators.zScore20[lastIdx];
+    const momentum10 = indicators.momentum10[lastIdx];
+    const atr14 = indicators.atr14[lastIdx];
     const bw = indicators.bollinger.bandwidth[lastIdx];
 
     const annVol = stats?.annualizedVolatilityPct ?? 0;
@@ -166,6 +174,16 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
       else if (rsi14 <= 30) observations.push(`RSI(14) at ${rsi14.toFixed(1)} flags oversold stretched conditions.`);
       else observations.push(`RSI(14) at ${rsi14.toFixed(1)} sits within neutral range (30–70).`);
     }
+    if (momentum10 !== null) {
+      observations.push(
+        `10-bar price momentum is ${momentum10 >= 0 ? "+" : ""}${momentum10.toFixed(2)}%.`,
+      );
+    }
+    if (atr14 !== null && close > 0) {
+      observations.push(
+        `ATR(14) volatility range is ${atr14.toLocaleString("en-US", { maximumFractionDigits: 4 })} (${((atr14 / close) * 100).toFixed(2)}% of spot).`,
+      );
+    }
     if (zScore20 !== null && Math.abs(zScore20) >= 1.8) {
       observations.push(
         `Price sits ${Math.abs(zScore20).toFixed(2)} standard deviations ${zScore20 > 0 ? "above" : "below"} its 20-bar mean.`,
@@ -181,6 +199,16 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
       observations.push(`Data provenance is ${provenance}; interpret technical structure accordingly.`);
     }
 
+    const limitations = [
+      "Derived solely from historical OHLCV price bars; excludes order-book depth, news, and macro fundamentals.",
+      "Regime labels and pivot levels are descriptive analytics, not guaranteed future turning points.",
+    ];
+    if (provenance === "DELAYED" || provenance === "CACHED") {
+      limitations.push(`Underlying feed status is ${provenance}; intraday levels may lag live markets.`);
+    } else if (provenance === "SIMULATED") {
+      limitations.push("Computed on mathematically SIMULATED data for engine verification only.");
+    }
+
     this.recordSuccess(performance.now() - started);
     return {
       symbol,
@@ -191,12 +219,34 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
       volatilityAnnualizedPct: annVol,
       rsi14Latest: rsi14 !== null ? Number(rsi14.toFixed(2)) : null,
       zScore20Latest: zScore20 !== null ? Number(zScore20.toFixed(2)) : null,
+      momentum10Latest: momentum10 !== null ? Number(momentum10.toFixed(2)) : null,
+      atr14Latest: atr14 !== null ? Number(atr14.toFixed(6)) : null,
       supportLevels: support,
       resistanceLevels: resistance,
       keyObservations: observations,
+      limitations,
       stats,
       evaluatedAt: Date.now(),
     };
+  }
+
+  analyzeMultiTimeframe(
+    symbol: string,
+    seriesByTimeframe: Array<{ timeframe: Timeframe; candles: Candle[]; provenance: DataProvenance }>,
+  ) {
+    const reports = seriesByTimeframe.map((s) => this.analyze(symbol, s.timeframe, s.candles, s.provenance));
+    const regimes = reports.map((r) => r.regime);
+    const upCount = regimes.filter((r) => r === "TRENDING_UP").length;
+    const downCount = regimes.filter((r) => r === "TRENDING_DOWN").length;
+    const alignment =
+      reports.length === 0
+        ? "NO_DATA"
+        : upCount === reports.length
+        ? "BULLISH_ALIGNED"
+        : downCount === reports.length
+        ? "BEARISH_ALIGNED"
+        : "MIXED";
+    return { symbol, alignment, reports, evaluatedAt: Date.now() };
   }
 
   protected getMetrics() {

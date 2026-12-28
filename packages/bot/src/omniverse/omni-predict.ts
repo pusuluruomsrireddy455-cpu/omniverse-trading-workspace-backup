@@ -10,8 +10,10 @@ const TIMEFRAME_MS: Record<Timeframe, number> = {
 };
 
 function fitLogLinearTrend(closes: number[]): { slope: number; ewmaVol: number } {
-  const n = closes.length;
-  const logPrices = closes.map((c) => Math.log(c));
+  const clean = closes.filter((c) => Number.isFinite(c) && c > 0);
+  const n = clean.length;
+  if (n < 3) return { slope: 0, ewmaVol: 0.005 };
+  const logPrices = clean.map((c) => Math.log(c));
   const xMean = (n - 1) / 2;
   const yMean = logPrices.reduce((a, b) => a + b, 0) / n;
   let num = 0;
@@ -98,6 +100,7 @@ export class OmniPredictEngine extends BaseOmniverseEngine {
     let sqErrSum = 0;
     let dirHits = 0;
     let in68 = 0;
+    let in95 = 0;
     let evalCount = 0;
 
     for (let i = evalStart; i < closes.length; i += 1) {
@@ -112,7 +115,10 @@ export class OmniPredictEngine extends BaseOmniverseEngine {
       if ((pred - last) * (actual - last) >= 0) dirHits += 1;
       const lo68 = last * Math.exp(fit.slope - fit.ewmaVol);
       const hi68 = last * Math.exp(fit.slope + fit.ewmaVol);
+      const lo95 = last * Math.exp(fit.slope - 1.96 * fit.ewmaVol);
+      const hi95 = last * Math.exp(fit.slope + 1.96 * fit.ewmaVol);
       if (actual >= lo68 && actual <= hi68) in68 += 1;
+      if (actual >= lo95 && actual <= hi95) in95 += 1;
       evalCount += 1;
     }
 
@@ -135,6 +141,7 @@ export class OmniPredictEngine extends BaseOmniverseEngine {
         mae: evalCount > 0 ? Number((absErrSum / evalCount).toFixed(6)) : null,
         rmse: evalCount > 0 ? Number(Math.sqrt(sqErrSum / evalCount).toFixed(6)) : null,
         band68CoveragePct: evalCount > 0 ? Number(((in68 / evalCount) * 100).toFixed(1)) : null,
+        band95CoveragePct: evalCount > 0 ? Number(((in95 / evalCount) * 100).toFixed(1)) : null,
       },
       generatedAt: Date.now(),
       disclaimer:
