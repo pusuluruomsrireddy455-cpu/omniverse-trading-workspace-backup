@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
-import { createAdminAuthenticator, hashPassword } from "../auth.js";
+import { createAdminAuthenticator } from "../auth.js";
 import { OperationalHealthMonitor } from "./ops/health-monitor.js";
 import { OmniverseRegistry } from "./registry.js";
 import { registerOmniverseRoutes } from "./routes.js";
@@ -26,51 +26,48 @@ function makeTempEnv() {
 }
 
 describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)", () => {
-  it("T1: enforces fail-closed admin auth, validates scrypt format, normalizes quoted/$$ hashes, and rejects invalid requests", async () => {
+  it("T1: enforces fail-closed ADMIN_PASSWORD-only auth, ignores stale ADMIN_PASSWORD_HASH, and rejects invalid requests", async () => {
     const ephemeralPw = crypto.randomBytes(18).toString("base64url");
-    const validHash = hashPassword(ephemeralPw);
 
     // Missing env -> disabled fail-closed
     const missingAuth = createAdminAuthenticator({});
     expect(missingAuth.enabled).toBe(false);
     expect(missingAuth.reason).toContain("ADMIN_PASSWORD is not set");
 
-    // Plaintext mistakenly placed in ADMIN_PASSWORD_HASH matching ADMIN_PASSWORD -> fail-closed with clear diagnostic
-    const samePlaintextAuth = createAdminAuthenticator({
+    // Stale ADMIN_PASSWORD_HASH alone (without ADMIN_PASSWORD) -> STILL disabled fail-closed
+    const staleOnlyAuth = createAdminAuthenticator({
+      ADMIN_PASSWORD_HASH: "stale-non-scrypt-value",
+    });
+    expect(staleOnlyAuth.enabled).toBe(false);
+    expect(staleOnlyAuth.reason).toContain("ADMIN_PASSWORD is not set");
+
+    // Weak/default ADMIN_PASSWORD -> disabled fail-closed
+    const weakAuth = createAdminAuthenticator({
+      ADMIN_PASSWORD: "password123",
+    });
+    expect(weakAuth.enabled).toBe(false);
+
+    // Valid strong ADMIN_PASSWORD with stale plaintext ADMIN_PASSWORD_HASH matching it -> ENABLED & WORKS
+    const stalePlaintextAuth = createAdminAuthenticator({
       ADMIN_PASSWORD: ephemeralPw,
       ADMIN_PASSWORD_HASH: ephemeralPw,
     });
-    expect(samePlaintextAuth.enabled).toBe(false);
-    expect(samePlaintextAuth.reason).toContain("plaintext value matching ADMIN_PASSWORD");
-    expect(samePlaintextAuth.reason).not.toContain(ephemeralPw);
+    expect(stalePlaintextAuth.enabled).toBe(true);
+    expect(stalePlaintextAuth.verify(`Bearer ${ephemeralPw}`, "t1-stale-match")).toBe(true);
+    expect(stalePlaintextAuth.verify(`Bearer wrong-${ephemeralPw}`, "t1-stale-match")).toBe(false);
 
-    // Malformed hash format -> fail-closed without leaking value
-    const badFormatAuth = createAdminAuthenticator({
+    // Valid strong ADMIN_PASSWORD with malformed stale ADMIN_PASSWORD_HASH -> ENABLED & WORKS
+    const staleMalformedAuth = createAdminAuthenticator({
+      ADMIN_PASSWORD: ephemeralPw,
       ADMIN_PASSWORD_HASH: "not_a_valid_scrypt_hash",
     });
-    expect(badFormatAuth.enabled).toBe(false);
-    expect(badFormatAuth.reason).toContain("scrypt$<saltHex>$<hashHex>");
-    expect(badFormatAuth.reason).not.toContain("not_a_valid_scrypt_hash");
-
-    // Quoted valid scrypt hash -> accepted
-    const quotedAuth = createAdminAuthenticator({
-      ADMIN_PASSWORD_HASH: `"${validHash}"`,
-    });
-    expect(quotedAuth.enabled).toBe(true);
-    expect(quotedAuth.verify(`Bearer ${ephemeralPw}`, "t1-quoted")).toBe(true);
-    expect(quotedAuth.verify(`Bearer wrong-${ephemeralPw}`, "t1-quoted")).toBe(false);
-
-    // Doubled $$ escaped scrypt hash -> accepted
-    const escapedAuth = createAdminAuthenticator({
-      ADMIN_PASSWORD_HASH: validHash.replaceAll("$", "$$"),
-    });
-    expect(escapedAuth.enabled).toBe(true);
-    expect(escapedAuth.verify(`Bearer ${ephemeralPw}`, "t1-escaped")).toBe(true);
+    expect(staleMalformedAuth.enabled).toBe(true);
+    expect(staleMalformedAuth.verify(`Bearer ${ephemeralPw}`, "t1-stale-bad")).toBe(true);
 
     // Protected route returns 401 without token or with wrong token, 200 on status with valid token
     const env = makeTempEnv();
     const app = Fastify({ logger: false });
-    registerOmniverseRoutes(app, quotedAuth);
+    registerOmniverseRoutes(app, stalePlaintextAuth);
     await app.ready();
     try {
       const noToken = await app.inject({
@@ -96,24 +93,25 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
       expect(statusOk.statusCode).toBe(200);
       expect(statusOk.json().enabled).toBe(true);
       expect(statusOk.json().authenticated).toBe(true);
+      expect(statusOk.json().reason).toBeNull();
     } finally {
       await app.close();
       env.cleanup();
     }
   });
 
-  it("T1b: protects all 5 admin mutations under missing, malformed-hash, invalid-token, and valid ADMIN_PASSWORD-only auth", async () => {
+  it("T1b: protects all 5 admin mutations with ADMIN_PASSWORD even when stale ADMIN_PASSWORD_HASH is injected", async () => {
     const ephemeralPw = crypto.randomBytes(18).toString("base64url");
-    const protectedMutations = [
+    const makeMutations = (orderSuffix: string, side: "BUY" | "SELL" = "BUY") => [
       {
         url: "/api/omniverse/orders",
         payload: {
           symbol: "BTC/USDT",
-          side: "BUY",
+          side,
           type: "MARKET",
           quantity: 0.01,
           referencePrice: 50000,
-          clientOrderId: "t1b-order-1",
+          clientOrderId: `t1b-order-${orderSuffix}`,
         },
       },
       {
@@ -144,23 +142,38 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
       },
     ];
 
-    const scenarios = [
+    const scenarios: Array<{
+      name: string;
+      auth: ReturnType<typeof createAdminAuthenticator>;
+      headers: Record<string, string>;
+      expectedStatus: number;
+      expectedCode: string | null;
+      suffix: string;
+      side?: "BUY" | "SELL";
+    }> = [
       {
-        name: "missing credentials",
+        name: "missing ADMIN_PASSWORD",
         auth: createAdminAuthenticator({}),
         headers: {},
         expectedStatus: 401,
         expectedCode: "ADMIN_AUTH_DISABLED",
+        suffix: "missing",
       },
       {
-        name: "malformed ADMIN_PASSWORD_HASH alongside valid ADMIN_PASSWORD",
-        auth: createAdminAuthenticator({
-          ADMIN_PASSWORD: ephemeralPw,
-          ADMIN_PASSWORD_HASH: "malformed-not-scrypt-value",
-        }),
+        name: "missing ADMIN_PASSWORD with stale ADMIN_PASSWORD_HASH",
+        auth: createAdminAuthenticator({ ADMIN_PASSWORD_HASH: ephemeralPw }),
         headers: { authorization: `Bearer ${ephemeralPw}` },
         expectedStatus: 401,
         expectedCode: "ADMIN_AUTH_DISABLED",
+        suffix: "stale-only",
+      },
+      {
+        name: "unauthenticated request with valid ADMIN_PASSWORD configured",
+        auth: createAdminAuthenticator({ ADMIN_PASSWORD: ephemeralPw }),
+        headers: {},
+        expectedStatus: 401,
+        expectedCode: "UNAUTHORIZED",
+        suffix: "no-header",
       },
       {
         name: "invalid Bearer token",
@@ -168,13 +181,28 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
         headers: { authorization: `Bearer invalid-${ephemeralPw}` },
         expectedStatus: 401,
         expectedCode: "UNAUTHORIZED",
+        suffix: "bad-token",
       },
       {
-        name: "valid ADMIN_PASSWORD only (no ADMIN_PASSWORD_HASH)",
+        name: "valid ADMIN_PASSWORD only",
         auth: createAdminAuthenticator({ ADMIN_PASSWORD: ephemeralPw }),
         headers: { authorization: `Bearer ${ephemeralPw}` },
         expectedStatus: 200,
         expectedCode: null,
+        suffix: "pw-only",
+        side: "BUY",
+      },
+      {
+        name: "valid ADMIN_PASSWORD with stale plaintext ADMIN_PASSWORD_HASH injected externally",
+        auth: createAdminAuthenticator({
+          ADMIN_PASSWORD: ephemeralPw,
+          ADMIN_PASSWORD_HASH: ephemeralPw,
+        }),
+        headers: { authorization: `Bearer ${ephemeralPw}` },
+        expectedStatus: 200,
+        expectedCode: null,
+        suffix: "pw-with-stale-hash",
+        side: "SELL",
       },
     ];
 
@@ -185,7 +213,7 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
         registerOmniverseRoutes(app, scenario.auth);
         await app.ready();
         try {
-          for (const mutation of protectedMutations) {
+          for (const mutation of makeMutations(scenario.suffix, scenario.side)) {
             const res = await app.inject({
               method: "POST",
               url: mutation.url,
@@ -198,7 +226,6 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
               expect(body.ok).toBe(false);
               expect(body.code).toBe(scenario.expectedCode);
               expect(String(body.error || "")).not.toContain(ephemeralPw);
-              expect(String(body.error || "")).not.toContain("malformed-not-scrypt-value");
             } else {
               expect(body.ok).toBe(true);
             }
@@ -389,7 +416,7 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
   it("T13–T15: enforces paper/live isolation, duplicate protection, insufficient funds, excess sell, minQty, invalid symbol, and kill switch", async () => {
     const env = makeTempEnv();
     const ephemeralPw = crypto.randomBytes(18).toString("base64url");
-    const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: hashPassword(ephemeralPw) });
+    const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: ephemeralPw });
     const reg = new OmniverseRegistry({ persist: false });
 
     const app = Fastify({ logger: false });

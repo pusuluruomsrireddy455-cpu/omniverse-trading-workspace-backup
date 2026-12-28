@@ -242,16 +242,17 @@ describe("Stage E — Reliability, Security & Recovery", () => {
     }
   });
 
-  it("bounds AuthRateLimiter memory and rejects invalid hex ADMIN_PASSWORD_HASH", () => {
+  it("bounds AuthRateLimiter memory and ignores stale ADMIN_PASSWORD_HASH", () => {
     const limiter = new AuthRateLimiter(5, 60_000);
     for (let i = 0; i < 10_500; i += 1) {
       limiter.recordFailure(`ip-${i}`, 1_000);
     }
     expect(limiter.size()).toBeLessThanOrEqual(10_000);
 
-    const badHash = `scrypt$zzzz$${"a".repeat(128)}`;
-    const auth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: badHash });
+    const staleHash = `scrypt$zzzz$${"a".repeat(128)}`;
+    const auth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: staleHash });
     expect(auth.enabled).toBe(false);
+    expect(auth.reason).toContain("ADMIN_PASSWORD is not set");
   });
 
   it("Fastify server blocks sensitive/double-encoded paths, sets security headers, and enforces bodyLimit", async () => {

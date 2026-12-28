@@ -94,8 +94,7 @@ curl "http://localhost:3000/api/v1/products/portfolio-analytics/overview?account
 | Env Var | Default | Purpose |
 |---|---|---|
 | `PAPER_TRADING_ONLY` | `true` | Permanently locked to `true` even if set otherwise |
-| `ADMIN_PASSWORD` | *(unset)* | **Primary required** 12+ char password; hashed via `scrypt` into memory and deleted from `process.env` on boot |
-| `ADMIN_PASSWORD_HASH` | *(unset)* | Optional backward compatibility only (`scrypt$<saltHex>$<hashHex>`); leave unset when using `ADMIN_PASSWORD` |
+| `ADMIN_PASSWORD` | *(unset)* | **Required** 12+ char non-default password (sole admin credential); hashed via `scrypt` into memory and deleted from `process.env` on boot |
 | `ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS allowlist; empty = same-origin only |
 | `DATABASE_URL` | `file:../../../dev.db` | Prisma SQLite database URL |
 | `OMNIVERSE_STATE_PATH` | `opentrader_data/omniverse-state.json` | Paper-trading & risk persistence file |
@@ -108,7 +107,7 @@ curl "http://localhost:3000/api/v1/products/portfolio-analytics/overview?account
 
 ## 4. Security Architecture & Known Limitations
 
-- **Fail-closed admin auth**: If `ADMIN_PASSWORD` is not configured (or an optional `ADMIN_PASSWORD_HASH` is malformed), all protected `P3` and `/api/v1/ops/*` admin routes return `401 ADMIN_AUTH_DISABLED`.
+- **Fail-closed admin auth**: If `ADMIN_PASSWORD` is not configured or is weak/default, all protected `P3` and `/api/v1/ops/*` admin routes return `401 ADMIN_AUTH_DISABLED`.
 - **Single-tenant account boundary**: `P3` enforces `accountId === "primary-paper"` and returns `403 CROSS_ACCOUNT_ACCESS_DENIED` for any other account identifier. Full multi-user RBAC / tenant databases are **not** yet implemented.
 - **Rate limiting**: Bounded per-product/per-IP sliding-window limiters (`maxEntries = 10,000`) return `429 RATE_LIMIT_EXCEEDED`.
 - **Secret redaction**: `StructuredOpsLogger` redacts credential/token/password/hash/email keys and masks inline `Bearer`, `scrypt$`, `sk-`, `AIza`, and `ghp_` patterns.
@@ -143,7 +142,7 @@ curl "http://localhost:3000/api/v1/products/portfolio-analytics/overview?account
 | **2. Database Failure** | `databaseStatus === "FAILED"` or `"UNAVAILABLE"` | Do not delete `dev.db`. Verify filesystem permissions and disk space; check recent backups before restoring into a separate path first. |
 | **3. Persistence Corruption** | `persistence.hasLoadError === true`, `.corrupt.<ts>` file created | Inspect preserved `.corrupt.<ts>` file offline. Run `GET /api/v1/ops/backups` and restore the latest validated snapshot via `POST /api/v1/ops/backups/:id/restore`. |
 | **4. Audit-Chain Failure** | `auditChainValid === false`, `status: FAILED` | Treat state as compromised/tampered. Engage kill switch immediately, preserve current state & logs for forensic review, and verify against last trusted SHA-256 backup. |
-| **5. Authentication Failure** | Spike in `401` or `ADMIN_AUTH_DISABLED` | Verify `ADMIN_PASSWORD` (12+ chars, non-default) is set and remove any invalid optional `ADMIN_PASSWORD_HASH` variable. Never set a weak/default password. |
+| **5. Authentication Failure** | Spike in `401` or `ADMIN_AUTH_DISABLED` | Verify `ADMIN_PASSWORD` (12+ chars, non-default) is configured in server environment settings. Never set a weak/default password. |
 | **6. Excessive API Errors** | `serverErrorRatePct > 10%` in `/api/v1/ops/diagnostics` | Inspect redacted `GET /api/v1/ops/logs?level=ERROR` with `X-Correlation-Id`. Isolate offending endpoint without disabling validation. |
 | **7. Engine Degradation** | `enginesDegraded > 0` or `enginesOffline > 0` | Check `GET /api/v1/ops/diagnostics` engine snapshots and recent error codes; restart cleanly if persistent. |
 | **8. Kill-Switch Activation** | `killSwitchEngaged === true` | Expected fail-safe halt on risk breach or operator command. Diagnose root cause and reconcile account before authenticated release. |
@@ -168,6 +167,6 @@ Note: The soak harness reports `harnessMode: "ACCELERATED_SIMULATION"` and does 
 - [x] `PAPER_TRADING_ONLY=true` permanently locked in code.
 - [x] Stage G `P1`–`P3` modular services and `/api/v1/products/*` routes implemented.
 - [x] Stage H health, logging, secret redaction, config validation, backup/restore, and soak harness implemented.
-- [ ] Configure `ADMIN_PASSWORD` (12+ chars, non-default) in deployment secrets before exposing any protected routes (leave `ADMIN_PASSWORD_HASH` unset).
+- [ ] Configure `ADMIN_PASSWORD` (12+ chars, non-default) in deployment secrets before exposing any protected routes.
 - [ ] Run multi-day real-time paper soak test with outbound network access to validate live/delayed public feeds.
 - [ ] Implement multi-user RBAC & per-user account stores before offering `P3` to external tenants.

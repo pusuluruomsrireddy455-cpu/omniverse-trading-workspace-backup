@@ -137,67 +137,28 @@ export type AdminAuthenticator = {
 };
 
 /**
- * Build a fail-closed admin authenticator from environment variables.
- * ADMIN_PASSWORD (12+ chars, non-default) is the primary required credential:
+ * Build a fail-closed admin authenticator from ADMIN_PASSWORD only.
+ * ADMIN_PASSWORD (12+ chars, non-default) is the sole administrator credential:
  * it is hashed with scrypt in memory on startup and deleted from process.env.
- * ADMIN_PASSWORD_HASH (scrypt$<saltHex>$<hashHex>) is strictly optional backward
- * compatibility. If present and invalid, authentication fails closed with a
- * non-secret diagnostic so malformed credentials are never accepted.
+ * If ADMIN_PASSWORD is missing, short, or weak/default, authentication fails closed.
  */
 export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
   const rateLimiter = new AuthRateLimiter();
-  const rawHash = env.ADMIN_PASSWORD_HASH?.trim();
   const configuredPlaintext = env.ADMIN_PASSWORD?.trim();
-
-  // Safely strip symmetric surrounding quotes and normalize doubled "$$" escaping
-  // commonly introduced by secret managers / Docker Compose / dotenv loaders.
-  let configuredHash = rawHash;
-  if (configuredHash) {
-    if (
-      (configuredHash.startsWith('"') && configuredHash.endsWith('"')) ||
-      (configuredHash.startsWith("'") && configuredHash.endsWith("'"))
-    ) {
-      configuredHash = configuredHash.slice(1, -1).trim();
-    }
-    if (configuredHash.includes("$$")) {
-      configuredHash = configuredHash.replaceAll("$$", "$");
-    }
-  }
 
   let passwordHash: string | null = null;
   let reason: string | undefined;
 
-  if (configuredHash) {
-    const parts = configuredHash.split("$");
-    const validPrefix = parts[0] === SCRYPT_PREFIX;
-    const validSalt = Boolean(parts[1]) && /^[0-9a-f]+$/i.test(parts[1]);
-    const validHash =
-      Boolean(parts[2]) && parts[2].length === SCRYPT_KEYLEN * 2 && /^[0-9a-f]+$/i.test(parts[2]);
-    if (parts.length === 3 && validPrefix && validSalt && validHash) {
-      passwordHash = configuredHash;
-    } else if (configuredPlaintext && rawHash === configuredPlaintext) {
-      reason =
-        "Optional ADMIN_PASSWORD_HASH is set to a plaintext value matching ADMIN_PASSWORD instead of a scrypt$<saltHex>$<hashHex> hash. Delete ADMIN_PASSWORD_HASH from deployment environment settings so ADMIN_PASSWORD is used directly.";
-    } else if (parts.length !== 3 || !validPrefix) {
-      reason = `Optional ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>, got ${parts.length} '$'-separated part(s)). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD, or supply a valid scrypt hash.`;
-    } else if (!validSalt) {
-      reason =
-        "Optional ADMIN_PASSWORD_HASH format is invalid (salt segment must be non-empty hexadecimal). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD.";
-    } else {
-      reason = `Optional ADMIN_PASSWORD_HASH format is invalid (hash segment must be ${SCRYPT_KEYLEN * 2} hexadecimal characters). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD.`;
-    }
-  } else if (configuredPlaintext) {
-    if (isWeakOrDefaultPassword(configuredPlaintext)) {
-      reason = `ADMIN_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters and must not be a default/common password.`;
-    } else {
-      passwordHash = hashPassword(configuredPlaintext);
-      // Remove plaintext password from runtime env after hashing into memory
-      if (env === process.env) {
-        delete process.env.ADMIN_PASSWORD;
-      }
-    }
-  } else {
+  if (!configuredPlaintext) {
     reason = "ADMIN_PASSWORD is not set in the environment.";
+  } else if (isWeakOrDefaultPassword(configuredPlaintext)) {
+    reason = `ADMIN_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters and must not be a default/common password.`;
+  } else {
+    passwordHash = hashPassword(configuredPlaintext);
+    // Remove plaintext password from runtime env after hashing into memory
+    if (env === process.env) {
+      delete process.env.ADMIN_PASSWORD;
+    }
   }
 
   if (!passwordHash) {

@@ -6,7 +6,7 @@ export interface ValidatedOpsConfig {
   host: string;
   port: number;
   adminAuthConfigured: boolean;
-  adminAuthSource: "HASH" | "PASSWORD" | "NONE";
+  adminAuthSource: "PASSWORD" | "NONE";
   allowedOriginsCount: number;
   allowedOriginsValid: boolean;
   statePath: string;
@@ -51,8 +51,7 @@ export function loadAndValidateOpsConfig(env: NodeJS.ProcessEnv = process.env): 
   const port = parseBoundedInt(env.PORT, 3000, 1, 65535, "PORT", warnings);
 
   const hasPassword = Boolean(env.ADMIN_PASSWORD?.trim());
-  const hasOptionalHash = Boolean(env.ADMIN_PASSWORD_HASH?.trim());
-  const adminAuthSource: ValidatedOpsConfig["adminAuthSource"] = hasOptionalHash ? "HASH" : hasPassword ? "PASSWORD" : "NONE";
+  const adminAuthSource: ValidatedOpsConfig["adminAuthSource"] = hasPassword ? "PASSWORD" : "NONE";
   if (adminAuthSource === "NONE") {
     warnings.push("ADMIN_PASSWORD is not set; admin mutations and private account APIs fail closed.");
   }

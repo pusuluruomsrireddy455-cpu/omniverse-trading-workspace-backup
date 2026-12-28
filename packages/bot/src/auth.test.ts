@@ -30,7 +30,7 @@ describe("admin auth security", () => {
     expect(isWeakOrDefaultPassword("Str0ng!Trading#Pass2026")).toBe(false);
   });
 
-  it("fails closed when neither ADMIN_PASSWORD nor ADMIN_PASSWORD_HASH is set", () => {
+  it("fails closed when ADMIN_PASSWORD is not set", () => {
     const auth = createAdminAuthenticator({});
     expect(auth.enabled).toBe(false);
     expect(auth.verify(undefined, "127.0.0.1")).toBe(false);
@@ -53,13 +53,29 @@ describe("admin auth security", () => {
     expect(auth.verify("WrongPass!123456", "10.0.0.1")).toBe(false);
   });
 
-  it("authenticates pre-hashed ADMIN_PASSWORD_HASH without plaintext", () => {
-    const pw = "PreHashed!Secret#2026";
-    const hash = hashPassword(pw);
-    const auth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: hash });
-    expect(auth.enabled).toBe(true);
-    expect(auth.verify(pw, "10.0.0.2")).toBe(true);
-    expect(auth.verify("incorrect", "10.0.0.2")).toBe(false);
+  it("ignores stale ADMIN_PASSWORD_HASH completely when verifying ADMIN_PASSWORD", () => {
+    const pw = "Str0ng!IgnoredHash#2026";
+    // Missing ADMIN_PASSWORD must remain fail-closed even if stale hash var is present
+    const missingWithStale = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: hashPassword(pw) });
+    expect(missingWithStale.enabled).toBe(false);
+    expect(missingWithStale.verify(`Bearer ${pw}`, "10.0.0.2")).toBe(false);
+
+    // Malformed or matching-plaintext stale hash var must NEVER disable valid ADMIN_PASSWORD
+    const withMalformedStale = createAdminAuthenticator({
+      ADMIN_PASSWORD: pw,
+      ADMIN_PASSWORD_HASH: "malformed-plaintext-value",
+    });
+    expect(withMalformedStale.enabled).toBe(true);
+    expect(withMalformedStale.verify(`Bearer ${pw}`, "10.0.0.2")).toBe(true);
+    expect(withMalformedStale.verify("incorrect", "10.0.0.2")).toBe(false);
+
+    const withMatchingPlaintextStale = createAdminAuthenticator({
+      ADMIN_PASSWORD: pw,
+      ADMIN_PASSWORD_HASH: pw,
+    });
+    expect(withMatchingPlaintextStale.enabled).toBe(true);
+    expect(withMatchingPlaintextStale.verify(`Bearer ${pw}`, "10.0.0.3")).toBe(true);
+    expect(withMatchingPlaintextStale.verify("incorrect", "10.0.0.3")).toBe(false);
   });
 
   it("blocks brute-force attempts after repeated failures", () => {

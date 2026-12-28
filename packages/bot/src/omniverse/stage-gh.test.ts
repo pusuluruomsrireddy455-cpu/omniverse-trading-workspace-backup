@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
-import { createAdminAuthenticator, hashPassword } from "../auth.js";
+import { createAdminAuthenticator } from "../auth.js";
 import { createStateBackup, listStateBackups, restoreStateBackup, validateStateBackup } from "./ops/backup-manager.js";
 import { getAdminConfigSummary, getPublicConfigSummary, loadAndValidateOpsConfig } from "./ops/config.js";
 import { OperationalHealthMonitor } from "./ops/health-monitor.js";
@@ -40,7 +40,7 @@ describe("Stage G — Financial Technology Products & Isolation", () => {
     "serves product registry, P1 market intelligence, P2 quant research, and enforces P3 auth & cross-account protection",
     withTempStateDir(async () => {
       const password = "StageGH_StrongTestPassword!99";
-      const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: hashPassword(password) });
+      const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: password });
       const app = Fastify({ logger: false });
       registerOmniverseV1Routes(app, adminAuth);
       await app.ready();
@@ -389,7 +389,7 @@ describe("Stage H — Operational Monitoring, Logging, Config, Backup/Restore & 
     "serves authenticated Stage H ops endpoints (health, diagnostics, logs, config, backup lifecycle)",
     withTempStateDir(async () => {
       const password = "OpsEndpointStrongPass!2026";
-      const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD_HASH: hashPassword(password) });
+      const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: password });
       const app = Fastify({ logger: false });
       registerOmniverseV1Routes(app, adminAuth);
       await app.ready();

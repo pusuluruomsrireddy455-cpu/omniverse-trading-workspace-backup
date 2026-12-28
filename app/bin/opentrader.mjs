@@ -29,17 +29,14 @@ async function readPasswordFile(filePath) {
 
 // Main function to run the script
 async function main() {
-  const storedSecret =
-    process.env.ADMIN_PASSWORD_HASH?.trim() ||
+  const adminPassword =
     process.env.ADMIN_PASSWORD?.trim() ||
     (await readPasswordFile(passwordFilePath));
-
-  const isHashed = storedSecret.startsWith("scrypt$");
 
   // Set environment variables
   const env = {
     ...process.env,
-    ...(isHashed ? { ADMIN_PASSWORD_HASH: storedSecret } : { ADMIN_PASSWORD: storedSecret }),
+    ADMIN_PASSWORD: adminPassword,
     DATABASE_URL: `file:${dbFilePath}`,
     PAPER_TRADING_ONLY: "true",
     CUSTOM_STRATEGIES_PATH: process.env.CUSTOM_STRATEGIES_PATH,
