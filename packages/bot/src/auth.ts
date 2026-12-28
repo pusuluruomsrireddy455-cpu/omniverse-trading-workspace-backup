@@ -138,9 +138,11 @@ export type AdminAuthenticator = {
 
 /**
  * Build a fail-closed admin authenticator from environment variables.
- * Prefers ADMIN_PASSWORD_HASH (scrypt$<salt>$<hash>).
- * If ADMIN_PASSWORD is supplied instead, validates it is strong/non-default,
- * hashes it in memory immediately, and clears the plaintext from process.env.
+ * ADMIN_PASSWORD (12+ chars, non-default) is the primary required credential:
+ * it is hashed with scrypt in memory on startup and deleted from process.env.
+ * ADMIN_PASSWORD_HASH (scrypt$<saltHex>$<hashHex>) is strictly optional backward
+ * compatibility. If present and invalid, authentication fails closed with a
+ * non-secret diagnostic so malformed credentials are never accepted.
  */
 export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
   const rateLimiter = new AuthRateLimiter();
@@ -175,13 +177,14 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
       passwordHash = configuredHash;
     } else if (configuredPlaintext && rawHash === configuredPlaintext) {
       reason =
-        "ADMIN_PASSWORD_HASH appears to contain a plaintext value matching ADMIN_PASSWORD instead of a scrypt$<saltHex>$<hashHex> hash. Remove ADMIN_PASSWORD_HASH (to use ADMIN_PASSWORD) or replace it with a generated scrypt hash.";
+        "Optional ADMIN_PASSWORD_HASH is set to a plaintext value matching ADMIN_PASSWORD instead of a scrypt$<saltHex>$<hashHex> hash. Delete ADMIN_PASSWORD_HASH from deployment environment settings so ADMIN_PASSWORD is used directly.";
     } else if (parts.length !== 3 || !validPrefix) {
-      reason = `ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>, got ${parts.length} '$'-separated part(s)). Remove ADMIN_PASSWORD_HASH or replace it with a valid scrypt hash.`;
+      reason = `Optional ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>, got ${parts.length} '$'-separated part(s)). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD, or supply a valid scrypt hash.`;
     } else if (!validSalt) {
-      reason = "ADMIN_PASSWORD_HASH format is invalid (salt segment must be non-empty hexadecimal).";
+      reason =
+        "Optional ADMIN_PASSWORD_HASH format is invalid (salt segment must be non-empty hexadecimal). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD.";
     } else {
-      reason = `ADMIN_PASSWORD_HASH format is invalid (hash segment must be ${SCRYPT_KEYLEN * 2} hexadecimal characters).`;
+      reason = `Optional ADMIN_PASSWORD_HASH format is invalid (hash segment must be ${SCRYPT_KEYLEN * 2} hexadecimal characters). Delete ADMIN_PASSWORD_HASH to use ADMIN_PASSWORD.`;
     }
   } else if (configuredPlaintext) {
     if (isWeakOrDefaultPassword(configuredPlaintext)) {
@@ -194,7 +197,7 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
       }
     }
   } else {
-    reason = "Neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD is set in the environment.";
+    reason = "ADMIN_PASSWORD is not set in the environment.";
   }
 
   if (!passwordHash) {

@@ -476,7 +476,7 @@ describe("Stage H — Operational Monitoring, Logging, Config, Backup/Restore & 
     const adm = getAdminConfigSummary(cfg, true);
     expect(adm.adminAuthConfigured).toBe(true);
     expect(adm.adminAuthSource).toBe("IN_MEMORY_HASH");
-    expect(adm.warnings.some((w) => w.includes("Neither ADMIN_PASSWORD_HASH"))).toBe(false);
+    expect(adm.warnings.some((w) => w.includes("ADMIN_PASSWORD is not set"))).toBe(false);
 
     // 2. Backup symlink confinement blocks reading files outside backupDir
     fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });

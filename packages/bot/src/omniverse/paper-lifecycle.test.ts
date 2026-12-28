@@ -33,7 +33,7 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
     // Missing env -> disabled fail-closed
     const missingAuth = createAdminAuthenticator({});
     expect(missingAuth.enabled).toBe(false);
-    expect(missingAuth.reason).toContain("Neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD");
+    expect(missingAuth.reason).toContain("ADMIN_PASSWORD is not set");
 
     // Plaintext mistakenly placed in ADMIN_PASSWORD_HASH matching ADMIN_PASSWORD -> fail-closed with clear diagnostic
     const samePlaintextAuth = createAdminAuthenticator({
@@ -98,6 +98,116 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
       expect(statusOk.json().authenticated).toBe(true);
     } finally {
       await app.close();
+      env.cleanup();
+    }
+  });
+
+  it("T1b: protects all 5 admin mutations under missing, malformed-hash, invalid-token, and valid ADMIN_PASSWORD-only auth", async () => {
+    const ephemeralPw = crypto.randomBytes(18).toString("base64url");
+    const protectedMutations = [
+      {
+        url: "/api/omniverse/orders",
+        payload: {
+          symbol: "BTC/USDT",
+          side: "BUY",
+          type: "MARKET",
+          quantity: 0.01,
+          referencePrice: 50000,
+          clientOrderId: "t1b-order-1",
+        },
+      },
+      {
+        url: "/api/omniverse/risk/limits",
+        payload: { maxOrderNotionalUsd: 25000 },
+      },
+      {
+        url: "/api/omniverse/risk/kill-switch",
+        payload: { engaged: false, reason: "T1b auth verification" },
+      },
+      {
+        url: "/api/omniverse/notes",
+        payload: {
+          symbol: "BTC/USDT",
+          title: "T1b auth check",
+          summary: "Protected note mutation check",
+          sentiment: "NEUTRAL",
+        },
+      },
+      {
+        url: "/api/omniverse/journal",
+        payload: {
+          symbol: "BTC/USDT",
+          title: "T1b journal check",
+          rationale: "Protected journal mutation check",
+          outcome: "Verified",
+        },
+      },
+    ];
+
+    const scenarios = [
+      {
+        name: "missing credentials",
+        auth: createAdminAuthenticator({}),
+        headers: {},
+        expectedStatus: 401,
+        expectedCode: "ADMIN_AUTH_DISABLED",
+      },
+      {
+        name: "malformed ADMIN_PASSWORD_HASH alongside valid ADMIN_PASSWORD",
+        auth: createAdminAuthenticator({
+          ADMIN_PASSWORD: ephemeralPw,
+          ADMIN_PASSWORD_HASH: "malformed-not-scrypt-value",
+        }),
+        headers: { authorization: `Bearer ${ephemeralPw}` },
+        expectedStatus: 401,
+        expectedCode: "ADMIN_AUTH_DISABLED",
+      },
+      {
+        name: "invalid Bearer token",
+        auth: createAdminAuthenticator({ ADMIN_PASSWORD: ephemeralPw }),
+        headers: { authorization: `Bearer invalid-${ephemeralPw}` },
+        expectedStatus: 401,
+        expectedCode: "UNAUTHORIZED",
+      },
+      {
+        name: "valid ADMIN_PASSWORD only (no ADMIN_PASSWORD_HASH)",
+        auth: createAdminAuthenticator({ ADMIN_PASSWORD: ephemeralPw }),
+        headers: { authorization: `Bearer ${ephemeralPw}` },
+        expectedStatus: 200,
+        expectedCode: null,
+      },
+    ];
+
+    const env = makeTempEnv();
+    try {
+      for (const scenario of scenarios) {
+        const app = Fastify({ logger: false });
+        registerOmniverseRoutes(app, scenario.auth);
+        await app.ready();
+        try {
+          for (const mutation of protectedMutations) {
+            const res = await app.inject({
+              method: "POST",
+              url: mutation.url,
+              headers: scenario.headers,
+              payload: mutation.payload,
+            });
+            expect(res.statusCode, `${scenario.name} -> ${mutation.url}`).toBe(scenario.expectedStatus);
+            const body = res.json();
+            if (scenario.expectedCode) {
+              expect(body.ok).toBe(false);
+              expect(body.code).toBe(scenario.expectedCode);
+              expect(String(body.error || "")).not.toContain(ephemeralPw);
+              expect(String(body.error || "")).not.toContain("malformed-not-scrypt-value");
+            } else {
+              expect(body.ok).toBe(true);
+            }
+          }
+        } finally {
+          await app.close();
+        }
+      }
+    } finally {
       env.cleanup();
     }
   });

@@ -68,7 +68,7 @@ function requireAdmin(auth: AdminAuthenticator, req: FastifyRequest, reply: Fast
       code: "ADMIN_AUTH_DISABLED",
       error:
         auth.reason ||
-        "Administrator access is disabled (fail-closed). Set ADMIN_PASSWORD (12+ chars) or ADMIN_PASSWORD_HASH in server environment.",
+        "Administrator access is disabled (fail-closed). Set a strong ADMIN_PASSWORD (12+ chars) in the server environment.",
     });
     return false;
   }

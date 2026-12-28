@@ -7,7 +7,7 @@ export const adminAuth = createAdminAuthenticator(process.env);
 
 if (!adminAuth.enabled) {
   logger.warn(
-    `Administrator access is DISABLED (fail-closed): ${adminAuth.reason} Set a strong ADMIN_PASSWORD (12+ chars) or ADMIN_PASSWORD_HASH in the server environment to enable admin access.`,
+    `Administrator access is DISABLED (fail-closed): ${adminAuth.reason} Set a strong ADMIN_PASSWORD (12+ chars) in the server environment to enable admin access.`,
   );
 }
 

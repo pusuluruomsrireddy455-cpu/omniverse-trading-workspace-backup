@@ -56,7 +56,7 @@ All strategies are registered with stable IDs, semantic versions (`1.0.0`), expl
 
 ## Security & Reliability Controls
 
-- **Fail-Closed Admin Auth**: Uses `scrypt` + `timingSafeEqual` with bounded per-IP rate limiting (`AuthRateLimiter`, max 10,000 tracked entries with expiry pruning). Weak/default passwords and malformed non-hex `ADMIN_PASSWORD_HASH` values disable admin access cleanly.
+- **Fail-Closed Admin Auth**: Uses `ADMIN_PASSWORD` (12+ chars, non-default) hashed with `scrypt` into memory and removed from `process.env` on boot, verified via `timingSafeEqual` with bounded per-IP rate limiting (`AuthRateLimiter`, max 10,000 tracked entries with expiry pruning). Weak/default passwords and malformed optional `ADMIN_PASSWORD_HASH` values disable admin access cleanly.
 - **HTTP Hardening**: Explicit `256 KiB` Fastify `bodyLimit`, double-URL-decoded traversal and sensitive-file blocking (`.env*`, `dev.db`, `opentrader-dev.zip`, source `.ts`/`.mjs`/`.map`, raw video assets), iframe-compatible headers (`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-DNS-Prefetch-Control`, `Cache-Control: no-store` on `/api/*`), and non-leaking global error handler.
 - **State Persistence & Recovery**: Atomic writes via PID+UUID temp files with cleanup on failure, `0o600` permissions, observable `persistence` status on `/api/omniverse/engines`, automatic `.corrupt.<ts>` backup on unreadable JSON, and defensive structural sanitization during hydration.
 - **Audit Chain Integrity**: Strict SHA-256 hash and `prevHash` verification across chained `OMNI GUARD` audit entries, rejecting modified payloads, stripped `prevHash`, and interleaved unchained records.
@@ -68,7 +68,8 @@ All strategies are registered with stable IDs, semantic versions (`1.0.0`), expl
 See `.env.example` for supported environment variables:
 
 - `PAPER_TRADING_ONLY=true` (enforced in runtime)
-- `ADMIN_PASSWORD` (12+ chars, non-default) or `ADMIN_PASSWORD_HASH` (`scrypt$<saltHex>$<hashHex>`)
+- `ADMIN_PASSWORD` (required, 12+ chars, non-default; hashed in memory on boot)
+- `ADMIN_PASSWORD_HASH` (optional backward compatibility only: `scrypt$<saltHex>$<hashHex>`)
 - `ALLOWED_ORIGINS` (comma-separated CORS allowlist; empty = same-origin only)
 - `DATABASE_URL` (default `file:dev.db` in standalone runtime)
 - `OMNIVERSE_STATE_PATH` (optional custom path for persisted paper/risk state)

@@ -22,7 +22,7 @@ async function readPasswordFile(filePath) {
     const data = await readFile(filePath, "utf-8");
     return data.trim();
   } catch {
-    console.error("Password file not found! Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in the environment.");
+    console.error("Password file not found! Set ADMIN_PASSWORD (12+ chars) in the environment.");
     process.exit(1);
   }
 }
@@ -30,8 +30,8 @@ async function readPasswordFile(filePath) {
 // Main function to run the script
 async function main() {
   const storedSecret =
-    process.env.ADMIN_PASSWORD_HASH ||
-    process.env.ADMIN_PASSWORD ||
+    process.env.ADMIN_PASSWORD_HASH?.trim() ||
+    process.env.ADMIN_PASSWORD?.trim() ||
     (await readPasswordFile(passwordFilePath));
 
   const isHashed = storedSecret.startsWith("scrypt$");

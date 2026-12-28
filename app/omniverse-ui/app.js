@@ -2578,7 +2578,7 @@ document.getElementById("auth-form")?.addEventListener("submit", async (e) => {
     errBox.hidden = false;
     errBox.textContent = state.adminEnabled
       ? "Invalid administrator password."
-      : state.adminReason || "Admin authentication is disabled on the server (set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in environment).";
+      : state.adminReason || "Admin authentication is disabled on the server (set ADMIN_PASSWORD in environment).";
   }
 });
 

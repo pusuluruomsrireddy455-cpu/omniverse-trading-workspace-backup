@@ -280,7 +280,8 @@ export function requireProductAccountAccess(
       401,
       productId,
       "ADMIN_AUTH_DISABLED",
-      "Private product access is disabled (fail-closed). Configure ADMIN_PASSWORD or ADMIN_PASSWORD_HASH.",
+      adminAuth.reason ||
+        "Private product access is disabled (fail-closed). Set a strong ADMIN_PASSWORD (12+ chars) in the server environment.",
       correlationId,
     );
     return null;

@@ -50,11 +50,11 @@ export function loadAndValidateOpsConfig(env: NodeJS.ProcessEnv = process.env): 
   const host = env.HOST?.trim() || "0.0.0.0";
   const port = parseBoundedInt(env.PORT, 3000, 1, 65535, "PORT", warnings);
 
-  const hasHash = Boolean(env.ADMIN_PASSWORD_HASH?.trim());
   const hasPassword = Boolean(env.ADMIN_PASSWORD?.trim());
-  const adminAuthSource: ValidatedOpsConfig["adminAuthSource"] = hasHash ? "HASH" : hasPassword ? "PASSWORD" : "NONE";
+  const hasOptionalHash = Boolean(env.ADMIN_PASSWORD_HASH?.trim());
+  const adminAuthSource: ValidatedOpsConfig["adminAuthSource"] = hasOptionalHash ? "HASH" : hasPassword ? "PASSWORD" : "NONE";
   if (adminAuthSource === "NONE") {
-    warnings.push("Neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD is set; admin mutations and private account APIs fail closed.");
+    warnings.push("ADMIN_PASSWORD is not set; admin mutations and private account APIs fail closed.");
   }
 
   const rawOrigins = env.ALLOWED_ORIGINS?.trim() ?? "";
@@ -154,7 +154,7 @@ export function getAdminConfigSummary(cfg: ValidatedOpsConfig, runtimeAuthEnable
       ? "IN_MEMORY_HASH"
       : "NONE";
   const effectiveWarnings = effectiveAuthConfigured
-    ? cfg.warnings.filter((w) => !w.includes("Neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD"))
+    ? cfg.warnings.filter((w) => !w.includes("ADMIN_PASSWORD is not set"))
     : cfg.warnings;
 
   return {
