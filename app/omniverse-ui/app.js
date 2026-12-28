@@ -9,9 +9,11 @@ import {
 } from "./charts.js";
 import {
   ENGINE_DEPENDENCIES,
+  mountConduitCanvas,
   renderCommandNetwork,
   renderSelectedEngineInspector,
   renderVerticalFlowSpine,
+  unmountConduitCanvas,
 } from "./network.js";
 
 const VIEW_LABELS = {
@@ -85,6 +87,8 @@ const state = {
   forecast: null,
   performance: null,
   settingsData: null,
+  opsHealth: null,
+  products: [],
 };
 
 function esc(v) {
@@ -235,6 +239,25 @@ function updateGlobalChrome() {
     }
   }
 
+  const opsPill = document.getElementById("ops-status-pill");
+  const opsLabel = document.getElementById("ops-status-label");
+  if (opsPill && opsLabel) {
+    opsPill.classList.remove("online", "warn", "err");
+    const oh = state.opsHealth;
+    if (!oh) {
+      opsLabel.textContent = "OPS —";
+    } else if (oh.status === "HEALTHY") {
+      opsPill.classList.add("online");
+      opsLabel.textContent = "OPS OK";
+    } else if (oh.status === "DEGRADED") {
+      opsPill.classList.add("warn");
+      opsLabel.textContent = "OPS DEG";
+    } else {
+      opsPill.classList.add("err");
+      opsLabel.textContent = "OPS ERR";
+    }
+  }
+
   renderMidTicker();
   renderBottomDock();
 }
@@ -243,6 +266,8 @@ function renderMidTicker() {
   const symEl = document.getElementById("ticker-symbol");
   const provEl = document.getElementById("ticker-prov");
   const guardEl = document.getElementById("ticker-guard");
+  const chainEl = document.getElementById("ticker-chain");
+  const prodEl = document.getElementById("ticker-products");
   const callsEl = document.getElementById("ticker-calls");
   if (symEl) symEl.textContent = `${state.symbol} · ${state.timeframe}`;
   if (provEl) {
@@ -254,6 +279,20 @@ function renderMidTicker() {
     const engaged = Boolean(state.risk?.killSwitch?.engaged);
     guardEl.textContent = engaged ? "OMNI GUARD: HALTED" : "OMNI GUARD: ENFORCED";
     guardEl.className = engaged ? "crimson" : "teal";
+  }
+  if (chainEl) {
+    const oh = state.opsHealth;
+    if (oh) {
+      chainEl.textContent = `AUDIT: ${oh.auditChainValid ? "VALID" : "INVALID"} · RECON: ${oh.reconciled ? "OK" : "DRIFT"}`;
+      chainEl.className = `hide-mobile ${oh.auditChainValid && oh.reconciled ? "emerald" : "amber"}`;
+    } else {
+      chainEl.textContent = "CHAIN: —";
+    }
+  }
+  if (prodEl) {
+    const pc = state.products?.length || 0;
+    prodEl.textContent = pc ? `P1–P${pc}: ACTIVE` : "P1–P3: —";
+    prodEl.className = `hide-mobile ${pc ? "cyan" : "muted"}`;
   }
   if (callsEl) {
     const totalCalls = (state.enginesOverview?.engines || []).reduce((acc, e) => acc + (e.invocationCount || 0), 0);
@@ -283,6 +322,15 @@ function renderBottomDock() {
           </div>`;
         })
         .join("");
+    } else if (state.opsHealth) {
+      const oh = state.opsHealth;
+      const ts = new Date(oh.checkedAt || Date.now()).toISOString().slice(11, 19);
+      logList.innerHTML = `
+        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="cyan">INF</span><span class="src muted">OPS</span><span class="msg">status=${esc(oh.status)} · engines=${oh.engineCount}/8 · uptime=${oh.uptimeSeconds}s</span></div>
+        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="${oh.auditChainValid ? "teal" : "crimson"}">${oh.auditChainValid ? "OK" : "ERR"}</span><span class="src muted">AUDIT</span><span class="msg">chain=${oh.auditChainValid ? "VALID" : "INVALID"} · reconciled=${oh.reconciled ? "TRUE" : "FALSE"}</span></div>
+        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="${oh.databaseStatus === "OK" ? "teal" : "amber"}">${oh.databaseStatus === "OK" ? "OK" : "WRN"}</span><span class="src muted">STORE</span><span class="msg">persistence=${esc(oh.persistenceStatus)} · db=${esc(oh.databaseStatus)}</span></div>
+        <div class="dock-log-row"><span class="muted">${esc(ts)}</span><span class="purple">INF</span><span class="src muted">FEED</span><span class="msg">binance=${esc(oh.providers?.binancePublicRest || "UNKNOWN")} · sim=${esc(oh.providers?.offlineSimulator || "AVAILABLE")}</span></div>
+      `;
     } else {
       logList.innerHTML = `<div class="muted">No events logged yet. Run a backtest or submit a paper order.</div>`;
     }
@@ -368,16 +416,19 @@ function applyDefaultStrategyParams(strategyId) {
 
 async function loadCoreData() {
   try {
-    const [engines, eventsRes, portfolio, risk, instrumentsRes, stratRes, perf, btHist] = await Promise.all([
-      api("/api/omniverse/engines"),
-      api("/api/omniverse/events").catch(() => ({ events: [] })),
-      api("/api/omniverse/portfolio"),
-      api("/api/omniverse/risk"),
-      api("/api/omniverse/instruments"),
-      api("/api/omniverse/strategies"),
-      api("/api/omniverse/performance"),
-      api("/api/omniverse/backtests"),
-    ]);
+    const [engines, eventsRes, portfolio, risk, instrumentsRes, stratRes, perf, btHist, opsHealth, productsRes] =
+      await Promise.all([
+        api("/api/omniverse/engines"),
+        api("/api/omniverse/events").catch(() => ({ events: [] })),
+        api("/api/omniverse/portfolio"),
+        api("/api/omniverse/risk"),
+        api("/api/omniverse/instruments"),
+        api("/api/omniverse/strategies"),
+        api("/api/omniverse/performance"),
+        api("/api/omniverse/backtests"),
+        api("/api/v1/ops/health").catch(() => null),
+        api("/api/v1/products").catch(() => ({ products: [] })),
+      ]);
     state.backendReachable = true;
     state.enginesOverview = engines;
     state.events = eventsRes.events || [];
@@ -387,6 +438,8 @@ async function loadCoreData() {
     state.strategies = stratRes.strategies || [];
     state.performance = perf;
     state.backtestHistory = btHist.history || [];
+    state.opsHealth = opsHealth;
+    state.products = productsRes?.products || [];
     if (!state.backtestResult && state.backtestHistory.length) {
       state.backtestResult = state.backtestHistory[0];
     }
@@ -428,8 +481,13 @@ async function loadViewData(view) {
     state.notes = intel.allNotes || [];
     if (view === "overview") {
       state.forecast = fcRes?.forecast || null;
-      // Refresh engine stats so E1/E2/E4 invocation counters include this fetch
-      state.enginesOverview = await api("/api/omniverse/engines").catch(() => state.enginesOverview);
+      // Refresh engine & ops stats so E1/E2/E4 invocation counters and provider health reflect this fetch
+      const [refEng, refOps] = await Promise.all([
+        api("/api/omniverse/engines").catch(() => state.enginesOverview),
+        api("/api/v1/ops/health").catch(() => state.opsHealth),
+      ]);
+      state.enginesOverview = refEng;
+      state.opsHealth = refOps;
     }
   } else if (view === "strategies") {
     const [md, sig] = await Promise.all([
@@ -629,48 +687,78 @@ function renderOverviewView() {
 
   return `
     <div class="ref-canvas">
-      <!-- ZONE 1 (~20%): LEFT COMPACT TELEMETRY RAIL (6 cards, real backend telemetry) -->
+      <!-- ZONE 1 (~20.5%): LEFT COMPACT TELEMETRY RAIL (6 dense cards filling full height, zero black voids) -->
       <aside class="ref-left-stack" aria-label="Account and Risk Telemetry">
         <div class="ref-mini-card" data-goto="terminal" role="button" tabindex="0">
           <div class="ref-mini-head"><span class="ref-mini-title">market</span><span class="ref-mini-badge ${provenanceClass(md?.provenance)}">${esc(md?.provenance || "—")}</span></div>
-          <div class="ref-mini-val" style="font-size:12px;">${esc(state.symbol)} <span class="${chgPct >= 0 ? "emerald" : "crimson"}" style="font-size:9.5px;">${chgPct != null ? fmtPct(chgPct, true) : ""}</span></div>
-          <div class="ref-mini-sub">px ${fmtPrice(lastClose)} · ${esc(state.timeframe)}</div>
-          ${miniSpark(md?.candles)}
+          <div>
+            <div class="ref-mini-val" style="font-size:12px;">${esc(state.symbol)} <span class="${chgPct >= 0 ? "emerald" : "crimson"}" style="font-size:9.5px;">${chgPct != null ? fmtPct(chgPct, true) : ""}</span></div>
+            <div class="ref-mini-sub">px ${fmtPrice(lastClose)} · ${esc(state.timeframe)} · ${md?.quality?.validCount ?? 0}b</div>
+          </div>
+          <div>
+            ${miniSpark(md?.candles)}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>Q${md?.quality?.qualityScore ?? "—"}/100</span><span>${esc(state.opsHealth?.providers?.binancePublicRest || "AUTO")}</span></div>
+          </div>
         </div>
 
         <div class="ref-mini-card" data-goto="paper" role="button" tabindex="0">
           <div class="ref-mini-head"><span class="ref-mini-title">equity</span><span class="ref-mini-badge">PAPER</span></div>
-          <div class="ref-mini-val">${fmtUsd(p?.equityUsd)}</div>
-          <div class="ref-mini-sub ${retPct >= 0 ? "emerald" : "crimson"}">${fmtPct(retPct, true)} vs start</div>
-          ${segBlocks(Math.max(12, Math.min(100, 60 + retPct * 4)), retPct < 0 ? "red" : "")}
+          <div>
+            <div class="ref-mini-val">${fmtUsd(p?.equityUsd)}</div>
+            <div class="ref-mini-sub ${retPct >= 0 ? "emerald" : "crimson"}">${fmtPct(retPct, true)} vs start</div>
+          </div>
+          <div>
+            ${segBlocks(Math.max(12, Math.min(100, 60 + retPct * 4)), retPct < 0 ? "red" : "")}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>init ${fmtUsd(p?.initialCashUsd)}</span><span>PAPER_ONLY</span></div>
+          </div>
         </div>
 
         <div class="ref-mini-card" data-goto="paper" role="button" tabindex="0">
           <div class="ref-mini-head"><span class="ref-mini-title">positions</span><span class="ref-mini-badge">${p?.positions?.length ?? 0} OPEN</span></div>
-          <div class="ref-mini-val">${fmtUsd(p?.investedUsd)}</div>
-          <div class="ref-mini-sub">cash ${fmtUsd(p?.cashUsd)}</div>
-          ${segBlocks(expPct, expPct > 85 ? "red" : expPct > 65 ? "amber" : "")}
+          <div>
+            <div class="ref-mini-val">${fmtUsd(p?.investedUsd)}</div>
+            <div class="ref-mini-sub">cash ${fmtUsd(p?.cashUsd)}</div>
+          </div>
+          <div>
+            ${segBlocks(expPct, expPct > 85 ? "red" : expPct > 65 ? "amber" : "")}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>exp ${fmtPct(util?.exposurePct)}</span><span>rest ${p?.openOrders?.length ?? 0}</span></div>
+          </div>
         </div>
 
         <div class="ref-mini-card" data-goto="strategies" role="button" tabindex="0">
           <div class="ref-mini-head"><span class="ref-mini-title">strategy</span><span class="ref-mini-badge">${state.strategies.length} MOD</span></div>
-          <div class="ref-mini-val" style="font-size:10.5px;">${esc(state.selectedStrategyId.slice(0, 14))}</div>
-          <div class="ref-mini-sub">bt ${lastBt ? fmtPct(lastBt.metrics.totalReturnPct, true) : "—"} · sr ${lastBt?.metrics?.sharpeRatio ?? "—"}</div>
-          ${segBlocks(lastBt ? Math.min(100, Math.max(10, 50 + lastBt.metrics.totalReturnPct * 2)) : 16, "purple")}
+          <div>
+            <div class="ref-mini-val" style="font-size:10.5px;">${esc(state.selectedStrategyId.slice(0, 16))}</div>
+            <div class="ref-mini-sub">bt ${lastBt ? fmtPct(lastBt.metrics.totalReturnPct, true) : "—"} · sr ${lastBt?.metrics?.sharpeRatio ?? "—"}</div>
+          </div>
+          <div>
+            ${segBlocks(lastBt ? Math.min(100, Math.max(10, 50 + lastBt.metrics.totalReturnPct * 2)) : 16, "purple")}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>runs ${state.backtestHistory.length}</span><span>${state.instruments.length} mkts</span></div>
+          </div>
         </div>
 
-        <div class="ref-mini-card ${killOn || ddPct > 80 ? "err" : "warn"}" data-goto="risk" role="button" tabindex="0">
-          <div class="ref-mini-head"><span class="ref-mini-title">risk_budget</span><span class="ref-mini-badge">${killOn ? "HALT" : "GUARD"}</span></div>
-          <div class="ref-mini-val">-${fmtPct(p?.drawdownPct)} <span style="font-size:9px;color:var(--text-muted)">/ ${lim?.maxDrawdownPct ?? 15}%</span></div>
-          <div class="ref-mini-sub">day ${fmtUsd(dailyLoss)} / ${fmtUsd(lim?.dailyLossLimitUsd)}</div>
-          ${segBlocks(Math.max(ddPct, dlPct), killOn || ddPct > 80 ? "red" : "amber")}
+        <div class="ref-mini-card err" data-goto="risk" role="button" tabindex="0">
+          <div class="ref-mini-head"><span class="ref-mini-title">risk_budget</span><span class="ref-mini-badge crimson">${killOn ? "HALT" : "GUARD"}</span></div>
+          <div>
+            <div class="ref-mini-val">-${fmtPct(p?.drawdownPct)} <span style="font-size:9px;color:var(--text-muted)">/ ${lim?.maxDrawdownPct ?? 15}%</span></div>
+            <div class="ref-mini-sub">day ${fmtUsd(dailyLoss)} / ${fmtUsd(lim?.dailyLossLimitUsd)}</div>
+          </div>
+          <div>
+            ${segBlocks(Math.max(ddPct, dlPct), killOn || ddPct > 80 ? "red" : "amber")}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>audit ${r?.auditLog?.length ?? 0}</span><span class="${rejectedCount ? "crimson" : ""}">rej ${rejectedCount}</span></div>
+          </div>
         </div>
 
         <div class="ref-mini-card" data-goto="performance" role="button" tabindex="0">
-          <div class="ref-mini-head"><span class="ref-mini-title">perf</span><span class="ref-mini-badge">${perf?.summary?.totalExecutions ?? 0} FILL</span></div>
-          <div class="ref-mini-val ${((p?.realizedPnlUsd || 0) + (p?.unrealizedPnlUsd || 0)) >= 0 ? "emerald" : "crimson"}">${fmtUsd((p?.realizedPnlUsd || 0) + (p?.unrealizedPnlUsd || 0))}</div>
-          <div class="ref-mini-sub">win ${fmtPct(perf?.summary?.winRatePct)} · rej ${rejectedCount}</div>
-          ${segBlocks(perf?.summary?.winRatePct || 0, rejectedCount > 0 ? "amber" : "")}
+          <div class="ref-mini-head"><span class="ref-mini-title">ops_perf</span><span class="ref-mini-badge ${state.opsHealth?.status === "HEALTHY" ? "emerald" : "amber"}">${esc(state.opsHealth?.status || "INIT")}</span></div>
+          <div>
+            <div class="ref-mini-val ${((p?.realizedPnlUsd || 0) + (p?.unrealizedPnlUsd || 0)) >= 0 ? "emerald" : "crimson"}">${fmtUsd((p?.realizedPnlUsd || 0) + (p?.unrealizedPnlUsd || 0))}</div>
+            <div class="ref-mini-sub">win ${fmtPct(perf?.summary?.winRatePct)} · fills ${perf?.summary?.totalExecutions ?? 0}</div>
+          </div>
+          <div>
+            ${segBlocks(perf?.summary?.winRatePct || 0, state.opsHealth?.status === "DEGRADED" ? "amber" : "")}
+            <div class="ref-mini-meta-row" style="margin-top:3px;"><span>db ${esc(state.opsHealth?.databaseStatus || "—")}</span><span>chain ${state.opsHealth?.auditChainValid ? "OK" : "—"}</span></div>
+          </div>
         </div>
       </aside>
 
@@ -744,7 +832,7 @@ function renderOverviewView() {
             ${nodeCard(
               "OMNI_GUARD",
               "E6 · verify_guard",
-              killOn || rejectedCount > 0 ? "accent-red" : "accent-amber",
+              "accent-red",
               [
                 ["mode", killOn ? "KILL SWITCH" : "ENFORCED", killOn ? "crimson" : "amber"],
                 ["exp", `${fmtPct(util?.exposurePct)} / ${lim?.maxPortfolioExposurePct ?? 80}%`],
@@ -780,7 +868,7 @@ function renderOverviewView() {
             ${nodeCard(
               "OMNI_PERFORMANCE",
               "E8 · deny_perf",
-              rejectedCount > 0 || (p?.realizedPnlUsd || 0) < 0 ? "accent-red" : "accent-emerald",
+              "accent-red",
               [
                 ["realized", fmtUsd(p?.realizedPnlUsd), (p?.realizedPnlUsd || 0) < 0 ? "crimson" : "emerald"],
                 ["unreal.", fmtUsd(p?.unrealizedPnlUsd)],
@@ -876,6 +964,7 @@ function renderOverviewView() {
                       supports: intel?.supportLevels || [],
                       resistances: intel?.resistanceLevels || [],
                       alerts: chartAlerts,
+                      compact: true,
                     })
                   : `<div class="empty-state">Upstream public feed unavailable. Switch header feed to <strong>SIM</strong> for deterministic offline candles.</div>`
               }
@@ -1910,6 +1999,8 @@ function renderSettingsView() {
 }
 
 function renderCurrentView() {
+  document.body.dataset.view = state.view;
+  unmountConduitCanvas();
   const root = document.getElementById("view-root");
   if (state.view === "overview") root.innerHTML = renderOverviewView();
   else if (state.view === "terminal") root.innerHTML = renderTerminalView();
@@ -1921,6 +2012,18 @@ function renderCurrentView() {
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
+  if (state.view === "overview") {
+    mountConduitCanvas(
+      state.enginesOverview?.engines || [],
+      state.selectedEngineId,
+      { killSwitchEngaged: Boolean(state.risk?.killSwitch?.engaged) },
+      (engId) => {
+        if (!engId) return;
+        state.selectedEngineId = engId;
+        renderCurrentView();
+      },
+    );
+  }
 }
 
 function closeMobileNav() {

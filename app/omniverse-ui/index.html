@@ -8,7 +8,7 @@
       name="description"
       content="Institutional quantitative trading terminal featuring real-time eight-engine fibre-optic command centre, market terminal, strategy lab, backtesting, independent OMNI GUARD risk controls, and paper-only execution."
     />
-    <meta name="theme-color" content="#050709" />
+    <meta name="theme-color" content="#040608" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -17,7 +17,7 @@
     />
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body>
+  <body data-view="overview">
     <div class="ref-shell" id="app-shell">
       <!-- 1. Slim Single-Row Reference Header -->
       <header class="ref-topbar">
@@ -35,6 +35,9 @@
             <span class="ref-dot"></span>
             <span id="backend-conn-label">INIT</span>
           </span>
+          <span id="ops-status-pill" class="ref-status-pill hide-mobile" title="Stage H Operations Health">
+            <span id="ops-status-label">OPS —</span>
+          </span>
         </div>
 
         <nav class="ref-top-nav" id="nav-list" aria-label="Primary Navigation">
@@ -50,7 +53,7 @@
         </nav>
 
         <div class="ref-top-right">
-          <span class="ref-status-pill hide-mobile">PAPER</span>
+          <span class="ref-status-pill hide-mobile lock-pill">PAPER</span>
           <select id="global-data-mode" class="compact-select" aria-label="Market Data Mode">
             <option value="auto">AUTO</option>
             <option value="simulated">SIM</option>
@@ -81,11 +84,13 @@
         <div class="ref-mid-ticker-left">
           <span id="ticker-symbol">BTC/USDT · 1H</span>
           <span id="ticker-prov" class="cyan">FEED: —</span>
-          <span id="ticker-guard" class="emerald">OMNI GUARD: ENFORCED</span>
+          <span id="ticker-guard" class="teal">OMNI GUARD: ENFORCED</span>
+          <span id="ticker-chain" class="hide-mobile muted">CHAIN: —</span>
+          <span id="ticker-products" class="hide-mobile muted">P1–P3: —</span>
         </div>
         <div class="ref-mid-ticker-right">
           <span id="ticker-calls">0 CALLS</span>
-          <span>PAPER_TRADING_ONLY=TRUE</span>
+          <span class="hide-mobile">PAPER_TRADING_ONLY=TRUE</span>
           <a href="/legacy/" class="hide-mobile">LEGACY →</a>
         </div>
       </div>
@@ -112,7 +117,7 @@
           </div>
         </div>
 
-        <div class="dock-pane">
+        <div class="dock-pane dock-output-pane">
           <div class="dock-head">
             <span>OUTPUT</span>
             <span id="dock-paper-tag" class="cyan">PAPER EQUITY · USD</span>
