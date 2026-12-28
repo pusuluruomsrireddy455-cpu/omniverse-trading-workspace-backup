@@ -6,7 +6,7 @@ import type { JournalEntry } from "./types.js";
 
 function csvEscape(value: string | number | null | undefined): string {
   const raw = value == null ? "" : String(value);
-  const s = typeof value === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const s = typeof value === "string" && /^[\s]*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -35,7 +35,14 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
   }
 
   hydrateJournal(entries: JournalEntry[]) {
-    this.journal = Array.isArray(entries) ? entries.slice(0, 200) : [];
+    this.journal = Array.isArray(entries)
+      ? entries
+          .filter(
+            (e): e is JournalEntry =>
+              Boolean(e) && typeof e === "object" && typeof e.id === "string" && typeof e.title === "string",
+          )
+          .slice(0, 200)
+      : [];
   }
 
   getJournal(): JournalEntry[] {
@@ -160,6 +167,14 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
     this.reportsGenerated += 1;
     this.recordSuccess(performance.now() - started);
 
+    const cumulative = this.executeEngine.getCumulativeCosts();
+    const resolvedTotalFees = Math.max(cumulative.totalFeesUsd, totalFees);
+    const resolvedTotalSlippage = Math.max(cumulative.totalSlippageUsd, totalSlippage);
+    const avgWinUsd = wins.length > 0 ? grossProfit / wins.length : 0;
+    const avgLossUsd = losses.length > 0 ? losses.reduce((s, t) => s + t.realizedPnlUsd, 0) / losses.length : 0;
+    const winRateFrac = closingTrades.length > 0 ? wins.length / closingTrades.length : 0;
+    const expectancyUsd = closingTrades.length > 0 ? winRateFrac * avgWinUsd + (1 - winRateFrac) * avgLossUsd : 0;
+
     return {
       generatedAt: Date.now(),
       executionMode: "PAPER_ONLY" as const,
@@ -175,11 +190,12 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
         maxDrawdownPct: snap.drawdownPct,
         totalExecutions: snap.trades.length,
         closedRoundTrips: closingTrades.length,
-        winRatePct: closingTrades.length > 0 ? Number(((wins.length / closingTrades.length) * 100).toFixed(1)) : 0,
+        winRatePct: closingTrades.length > 0 ? Number((winRateFrac * 100).toFixed(1)) : 0,
+        expectancyUsd: Number(expectancyUsd.toFixed(2)),
         profitFactor: grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? null : 0,
-        totalFeesUsd: Number(totalFees.toFixed(2)),
-        totalSlippageUsd: Number(totalSlippage.toFixed(2)),
-        totalCostDragUsd: Number((totalFees + totalSlippage).toFixed(2)),
+        totalFeesUsd: Number(resolvedTotalFees.toFixed(2)),
+        totalSlippageUsd: Number(resolvedTotalSlippage.toFixed(2)),
+        totalCostDragUsd: Number((resolvedTotalFees + resolvedTotalSlippage).toFixed(2)),
       },
       attributionByStrategy: Array.from(byStrategy.values()).map((s) => ({
         ...s,
@@ -197,7 +213,7 @@ export class OmniPerformanceEngine extends BaseOmniverseEngine {
       dailyReturns,
       winLossDistribution,
       reconciliation: (() => {
-        const buyFees = snap.trades.filter((t) => t.side === "BUY").reduce((s, t) => s + t.feeUsd, 0);
+        const buyFees = cumulative.buyFeesUsd;
         const expectedEquity = snap.initialCashUsd + snap.realizedPnlUsd + snap.unrealizedPnlUsd - buyFees;
         const discrepancyUsd = Number((snap.equityUsd - expectedEquity).toFixed(2));
         return {

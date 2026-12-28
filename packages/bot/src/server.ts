@@ -21,7 +21,7 @@ export type CreateServerOptions = {
 };
 
 const BLOCKED_PATH_PATTERN =
-  /(^|\/)(\.env|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite3?|.*\.pem|.*\.key|opentrader_data|omniverse-state\.json|opentrader-dev\.zip|docker-compose\.ya?ml|pass|package\.json|bun\.lock|package-lock\.json|.*\.(mov|mp4|mkv|avi|webm))(\/|$|\?)/i;
+  /(^|\/)(\.env.*|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite3?|.*\.pem|.*\.key|opentrader_data|omniverse-state\.json.*|opentrader-dev\.zip|docker-compose\.ya?ml|dockerfile|pro\.dockerfile|pass|package\.json|package-lock\.json|bun\.lock|tsconfig.*\.json|vitest\.config\.ts|.*\.(mov|mp4|mkv|avi|webm|ts|tsx|mjs|map))(\/|$|\?)/i;
 
 const APPROVED_ASSET_EXT_PATTERN = /\.(png|jpe?g|webp|svg|ico)$/i;
 
@@ -47,6 +47,7 @@ export const createServer = (params: CreateServerOptions) => {
   const fastify = Fastify({
     logger: false,
     maxParamLength: 1000,
+    bodyLimit: 256 * 1024, // 256 KiB explicit request size cap
   });
   const legacyStaticDir = path.resolve(__dirname, params.frontendDistPath);
   const omniverseUiDir = path.resolve(__dirname, "../omniverse-ui");
@@ -55,12 +56,24 @@ export const createServer = (params: CreateServerOptions) => {
   const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
   const allowedOrigins = parseAllowedOrigins();
 
-  // Block requests attempting path traversal, unapproved asset types, or access to sensitive files
+  // Block requests attempting path traversal, double-encoding bypass, unapproved asset types, or access to sensitive files
   fastify.addHook("onRequest", async (req, reply) => {
     const rawUrl = req.url || "";
     let decodedUrl = rawUrl;
     try {
       decodedUrl = decodeURIComponent(rawUrl);
+      // Decode a second time to defeat double-encoded traversal (%252e%252e, %252f, etc.)
+      if (decodedUrl.includes("%")) {
+        const doubleDecoded = decodeURIComponent(decodedUrl);
+        if (
+          doubleDecoded.includes("..") ||
+          doubleDecoded.includes("\\") ||
+          doubleDecoded.includes("\0") ||
+          BLOCKED_PATH_PATTERN.test(doubleDecoded)
+        ) {
+          return reply.status(403).send({ error: "Forbidden" });
+        }
+      }
     } catch {
       return reply.status(400).send({ error: "Bad Request" });
     }
@@ -81,14 +94,31 @@ export const createServer = (params: CreateServerOptions) => {
     }
   });
 
-  // Add defensive security headers to all responses
+  // Add defensive iframe-compatible security headers to all responses
   fastify.addHook("onSend", async (req, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    reply.header("X-DNS-Prefetch-Control", "off");
+    reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     if (req.url.startsWith("/api/")) {
       reply.header("Cache-Control", "no-store");
     }
     return payload;
+  });
+
+  // Prevent leaking stack traces or sensitive runtime details in error responses
+  fastify.setErrorHandler((err, _req, reply) => {
+    const statusCode =
+      typeof err === "object" && err !== null && "statusCode" in err && Number.isInteger(err.statusCode)
+        ? Number(err.statusCode)
+        : 500;
+    if (statusCode === 413) {
+      return reply.status(413).send({ ok: false, code: "PAYLOAD_TOO_LARGE", error: "Request body exceeds size limit." });
+    }
+    if (statusCode >= 400 && statusCode < 500) {
+      return reply.status(statusCode).send({ ok: false, code: "BAD_REQUEST", error: "Malformed request." });
+    }
+    return reply.status(500).send({ ok: false, code: "INTERNAL_ERROR", error: "Internal server error." });
   });
 
   fastify.register(fastifyCors, {

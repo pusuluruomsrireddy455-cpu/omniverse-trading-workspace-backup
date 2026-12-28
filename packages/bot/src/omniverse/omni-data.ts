@@ -360,12 +360,13 @@ export function generateSimulatedCandles(
 ): Candle[] {
   const count = Math.min(Math.max(limit, 30), 500);
   const stepMs = TIMEFRAME_MS[timeframe];
-  const basePrice = SIMULATED_SEED_PRICE[symbol] ?? 100;
-  const rng = seededRandom(hashString(`${symbol}:${timeframe}`));
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  const basePrice = SIMULATED_SEED_PRICE[normalizedSymbol] ?? 100;
+  const rng = seededRandom(hashString(`${normalizedSymbol}:${timeframe}`));
   const endTs = Math.floor(nowMs / stepMs) * stepMs;
   const candles: Candle[] = [];
   let price = basePrice * 0.92;
-  const volScale = symbol.includes("/") && !symbol.includes("USDT") ? 0.004 : 0.016;
+  const volScale = normalizedSymbol.includes("/") && !normalizedSymbol.includes("USDT") ? 0.004 : 0.016;
 
   for (let i = count - 1; i >= 0; i -= 1) {
     const timestamp = endTs - i * stepMs;
@@ -463,6 +464,9 @@ export function validateAndNormalizeCandles(
   if (invalidDropped > 0) issues.push(`Dropped ${invalidDropped} invalid candle(s)`);
   if (duplicatesRemoved > 0) issues.push(`Deduplicated ${duplicatesRemoved} overlapping timestamp(s)`);
   if (gapsDetected > 0) issues.push(`Detected ${gapsDetected} timestamp gap(s)`);
+  if (stalenessMs !== null && stalenessMs > expectedStep * 6) {
+    issues.push(`Latest candle is stale by ${Math.round(stalenessMs / 60_000)} minute(s)`);
+  }
   if (deduped.length === 0) issues.push("No valid candles available");
 
   let score = 100;
@@ -506,14 +510,29 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     new YahooPublicChartProvider(),
   ];
   private cache = new Map<string, CacheEntry>();
+  private inFlight = new Map<string, Promise<MarketSeriesResult>>();
   private cacheTtlMs = 60_000;
   private maxCacheEntries = 200;
   private maxRequestsPerMinute = 60;
   private cacheHits = 0;
   private cacheMisses = 0;
+  private inFlightCoalesced = 0;
   private rateLimitedCount = 0;
   private lastProviderStatus: Record<string, string> = {};
   private requestTimestamps: number[] = [];
+
+  private pruneCache(now: number) {
+    for (const [key, entry] of this.cache.entries()) {
+      if (entry.expiresAt <= now) {
+        this.cache.delete(key);
+      }
+    }
+    while (this.cache.size >= this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
+    }
+  }
 
   listInstruments(marketClass?: MarketClass): Instrument[] {
     if (!marketClass) return OMNIVERSE_INSTRUMENTS;
@@ -584,6 +603,9 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     if (!options.bypassCache) {
       const cached = this.cache.get(cacheKey);
       if (cached && cached.expiresAt > now) {
+        // Refresh LRU position
+        this.cache.delete(cacheKey);
+        this.cache.set(cacheKey, cached);
         this.cacheHits += 1;
         this.recordSuccess(performance.now() - started);
         return {
@@ -591,6 +613,12 @@ export class OmniDataEngine extends BaseOmniverseEngine {
           provenance: "CACHED",
           disclaimer: `${cached.result.disclaimer} (Served from in-memory TTL cache.)`,
         };
+      }
+      const pending = this.inFlight.get(cacheKey);
+      if (pending) {
+        this.inFlightCoalesced += 1;
+        const shared = await pending;
+        return { ...shared };
       }
     }
     this.cacheMisses += 1;
@@ -624,36 +652,71 @@ export class OmniDataEngine extends BaseOmniverseEngine {
 
     const provider = this.providers.find((p) => p.supports(instrument));
     if (provider) {
-      try {
-        const fetched = await provider.fetchCandles(instrument, timeframe, limit);
-        const { candles, quality } = validateAndNormalizeCandles(fetched.candles, timeframe, now);
-        if (candles.length > 0) {
-          this.lastProviderStatus[provider.id] = "OK";
-          const result: MarketSeriesResult = {
-            symbol: instrument.symbol,
-            marketClass: instrument.marketClass,
-            timeframe,
-            source: fetched.source,
-            provenance: fetched.provenance,
-            candles,
-            quality,
-            fetchedAt: now,
-            disclaimer:
-              fetched.provenance === "LIVE"
-                ? "Public read-only market data. Informational only; paper execution enforced."
-                : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
-          };
-          if (this.cache.size >= this.maxCacheEntries) {
-            const oldestKey = this.cache.keys().next().value;
-            if (oldestKey) this.cache.delete(oldestKey);
+      const fetchTask = (async (): Promise<MarketSeriesResult | null> => {
+        try {
+          const fetched = await provider.fetchCandles(instrument, timeframe, limit);
+          const { candles, quality } = validateAndNormalizeCandles(fetched.candles, timeframe, now);
+          if (candles.length > 0) {
+            this.lastProviderStatus[provider.id] = "OK";
+            const result: MarketSeriesResult = {
+              symbol: instrument.symbol,
+              marketClass: instrument.marketClass,
+              timeframe,
+              source: fetched.source,
+              provenance: fetched.provenance,
+              candles,
+              quality,
+              fetchedAt: now,
+              disclaimer:
+                fetched.provenance === "LIVE"
+                  ? "Public read-only market data. Informational only; paper execution enforced."
+                  : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
+            };
+            this.pruneCache(now);
+            this.cache.set(cacheKey, { result, expiresAt: now + this.cacheTtlMs });
+            this.recordSuccess(performance.now() - started, "HEALTHY");
+            return result;
           }
-          this.cache.set(cacheKey, { result, expiresAt: now + this.cacheTtlMs });
-          this.recordSuccess(performance.now() - started, "HEALTHY");
-          return result;
+          return null;
+        } catch (err) {
+          this.lastProviderStatus[provider.id] = "UNAVAILABLE";
+          this.recordError("PROVIDER_FETCH_FAILED", err, true);
+          return null;
         }
-      } catch (err) {
-        this.lastProviderStatus[provider.id] = "UNAVAILABLE";
-        this.recordError("PROVIDER_FETCH_FAILED", err, true);
+      })();
+
+      const wrapped: Promise<MarketSeriesResult> = fetchTask.then((res) => {
+        if (res) return res;
+        const staleFallback = this.cache.get(cacheKey);
+        if (staleFallback && staleFallback.result.candles.length > 0) {
+          this.recordSuccess(performance.now() - started, "DEGRADED");
+          return {
+            ...staleFallback.result,
+            provenance: "CACHED",
+            disclaimer: "Upstream feed unreachable; returning stale CACHED market data.",
+          };
+        }
+        this.recordSuccess(performance.now() - started, "DEGRADED");
+        return {
+          symbol: instrument.symbol,
+          marketClass: instrument.marketClass,
+          timeframe,
+          source: provider.id,
+          provenance: "UNAVAILABLE",
+          candles: [],
+          quality: validateAndNormalizeCandles([], timeframe, now).quality,
+          fetchedAt: now,
+          disclaimer:
+            "Live/delayed public market feed is currently unavailable in this environment. Switch explicitly to SIMULATED mode for offline testing.",
+          error: "Upstream market data provider unreachable.",
+        };
+      });
+
+      this.inFlight.set(cacheKey, wrapped);
+      try {
+        return await wrapped;
+      } finally {
+        this.inFlight.delete(cacheKey);
       }
     }
 
@@ -674,7 +737,7 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       symbol: instrument.symbol,
       marketClass: instrument.marketClass,
       timeframe,
-      source: provider ? provider.id : "none",
+      source: "none",
       provenance: "UNAVAILABLE",
       candles: [],
       quality: validateAndNormalizeCandles([], timeframe, now).quality,
@@ -692,6 +755,7 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       cacheEntries: this.cache.size,
       cacheHits: this.cacheHits,
       cacheMisses: this.cacheMisses,
+      inFlightCoalesced: this.inFlightCoalesced,
       requestsLastMinute: this.requestTimestamps.length,
       rateLimitPerMinute: this.maxRequestsPerMinute,
       rateLimitedCount: this.rateLimitedCount,

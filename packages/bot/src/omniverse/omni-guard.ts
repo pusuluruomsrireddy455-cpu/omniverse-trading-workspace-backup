@@ -62,7 +62,18 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
       this.status = this.killSwitch.engaged ? "DEGRADED" : "HEALTHY";
     }
     if (Array.isArray(data.auditLog)) {
-      this.auditLog = data.auditLog.slice(0, MAX_AUDIT_ENTRIES);
+      this.auditLog = data.auditLog
+        .filter(
+          (e): e is RiskAuditEntry =>
+            Boolean(e) &&
+            typeof e === "object" &&
+            typeof e.id === "string" &&
+            Number.isFinite(e.timestamp) &&
+            typeof e.decision === "string" &&
+            typeof e.code === "string" &&
+            typeof e.reason === "string",
+        )
+        .slice(0, MAX_AUDIT_ENTRIES);
     }
   }
 
@@ -77,9 +88,20 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
         )
       : this.limits.allowedMarketClasses;
 
+    const maxPortfolioExposurePct = clamp(
+      patch.maxPortfolioExposurePct,
+      1,
+      100,
+      this.limits.maxPortfolioExposurePct,
+    );
+    const maxPositionExposurePct = Math.min(
+      maxPortfolioExposurePct,
+      clamp(patch.maxPositionExposurePct, 1, 100, this.limits.maxPositionExposurePct),
+    );
+
     return {
-      maxPositionExposurePct: clamp(patch.maxPositionExposurePct, 1, 100, this.limits.maxPositionExposurePct),
-      maxPortfolioExposurePct: clamp(patch.maxPortfolioExposurePct, 1, 100, this.limits.maxPortfolioExposurePct),
+      maxPositionExposurePct,
+      maxPortfolioExposurePct,
       maxOrderNotionalUsd: clamp(patch.maxOrderNotionalUsd, 10, 1_000_000, this.limits.maxOrderNotionalUsd),
       dailyLossLimitUsd: clamp(patch.dailyLossLimitUsd, 10, 500_000, this.limits.dailyLossLimitUsd),
       maxDrawdownPct: clamp(patch.maxDrawdownPct, 1, 80, this.limits.maxDrawdownPct),
@@ -154,7 +176,18 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
   verifyAuditChain(): { intact: boolean; checkedEntries: number; brokenAtId: string | null } {
     const chained = this.auditLog.filter((e) => typeof e.entryHash === "string");
     if (chained.length === 0) return { intact: true, checkedEntries: 0, brokenAtId: null };
-    // auditLog is newest-first; validate links from newest back toward older chained entries
+    // Reject unchained entries inserted ahead of/between chained entries
+    let seenChained = false;
+    let seenUnchainedAfter = false;
+    for (const e of this.auditLog) {
+      const hasHash = typeof e.entryHash === "string";
+      if (hasHash && seenUnchainedAfter) {
+        return { intact: false, checkedEntries: 1, brokenAtId: e.id };
+      }
+      if (hasHash) seenChained = true;
+      else if (seenChained) seenUnchainedAfter = true;
+    }
+    // auditLog is newest-first; validate every entry hash and strict prevHash linkage
     for (let i = 0; i < chained.length; i += 1) {
       const curr = chained[i];
       const expected = this.computeAuditHash({
@@ -171,7 +204,7 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
       if (curr.entryHash !== expected) {
         return { intact: false, checkedEntries: i + 1, brokenAtId: curr.id };
       }
-      if (i + 1 < chained.length && curr.prevHash && curr.prevHash !== chained[i + 1].entryHash) {
+      if (i + 1 < chained.length && curr.prevHash !== chained[i + 1].entryHash) {
         return { intact: false, checkedEntries: i + 1, brokenAtId: curr.id };
       }
     }
@@ -232,6 +265,9 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
       }
 
       const notional = req.quantity * req.price;
+      if (!Number.isFinite(notional) || notional <= 0) {
+        return reject("INVALID_ORDER_NOTIONAL", "Computed order notional is invalid or overflows finite bounds.");
+      }
 
       // 2. Kill switch always wins
       if (this.killSwitch.engaged) {

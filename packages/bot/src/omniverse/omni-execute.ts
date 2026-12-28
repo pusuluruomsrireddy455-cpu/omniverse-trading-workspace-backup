@@ -89,10 +89,14 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
   private peakEquityUsd = DEFAULT_INITIAL_CASH;
   private realizedPnlUsd = 0;
   private dailyRealizedPnlUsd = 0;
+  private cumulativeBuyFeesUsd = 0;
+  private cumulativeFeesUsd = 0;
+  private cumulativeSlippageUsd = 0;
   private dailyPnlDate = utcDayKey();
   private orders: PaperOrder[] = [];
   private positions: Record<string, PaperPosition> = {};
   private trades: PaperTrade[] = [];
+  private processedClientOrderIds: string[] = [];
   private equityHistory: { timestamp: number; equity: number }[] = [
     { timestamp: Date.now(), equity: DEFAULT_INITIAL_CASH },
   ];
@@ -105,24 +109,102 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     super();
   }
 
+  isPaperTradingOnly(): true {
+    return true;
+  }
+
+  getCumulativeCosts() {
+    return {
+      buyFeesUsd: this.cumulativeBuyFeesUsd,
+      totalFeesUsd: this.cumulativeFeesUsd,
+      totalSlippageUsd: this.cumulativeSlippageUsd,
+    };
+  }
+
   hydrate(paper?: PersistedOmniverseState["paper"]) {
-    if (!paper) return;
-    this.initialCashUsd = Number.isFinite(paper.initialCashUsd) ? paper.initialCashUsd : DEFAULT_INITIAL_CASH;
-    this.cashUsd = Number.isFinite(paper.cashUsd) ? paper.cashUsd : this.initialCashUsd;
-    this.peakEquityUsd = Number.isFinite(paper.peakEquityUsd) ? paper.peakEquityUsd : this.cashUsd;
+    if (!paper || typeof paper !== "object") return;
+    this.initialCashUsd =
+      Number.isFinite(paper.initialCashUsd) && paper.initialCashUsd > 0
+        ? paper.initialCashUsd
+        : DEFAULT_INITIAL_CASH;
+    this.cashUsd =
+      Number.isFinite(paper.cashUsd) && paper.cashUsd >= 0 ? paper.cashUsd : this.initialCashUsd;
+    this.peakEquityUsd =
+      Number.isFinite(paper.peakEquityUsd) && paper.peakEquityUsd >= 0
+        ? paper.peakEquityUsd
+        : this.cashUsd;
     this.realizedPnlUsd = Number.isFinite(paper.realizedPnlUsd) ? paper.realizedPnlUsd : 0;
-    this.dailyPnlDate = paper.dailyPnlDate || utcDayKey();
+    this.dailyPnlDate = typeof paper.dailyPnlDate === "string" && paper.dailyPnlDate ? paper.dailyPnlDate : utcDayKey();
     this.dailyRealizedPnlUsd =
       this.dailyPnlDate === utcDayKey() && Number.isFinite(paper.dailyRealizedPnlUsd)
         ? paper.dailyRealizedPnlUsd
         : 0;
-    this.orders = Array.isArray(paper.orders) ? paper.orders.slice(0, 300) : [];
-    this.positions = paper.positions && typeof paper.positions === "object" ? paper.positions : {};
-    this.trades = Array.isArray(paper.trades) ? paper.trades.slice(0, 500) : [];
+    this.orders = Array.isArray(paper.orders)
+      ? paper.orders
+          .filter(
+            (o): o is PaperOrder =>
+              Boolean(o) &&
+              typeof o === "object" &&
+              typeof o.id === "string" &&
+              typeof o.symbol === "string" &&
+              Number.isFinite(o.quantity) &&
+              o.quantity > 0,
+          )
+          .slice(0, 300)
+      : [];
+    const safePositions: Record<string, PaperPosition> = {};
+    if (paper.positions && typeof paper.positions === "object" && !Array.isArray(paper.positions)) {
+      for (const [k, p] of Object.entries(paper.positions)) {
+        if (
+          p &&
+          typeof p === "object" &&
+          typeof p.symbol === "string" &&
+          Number.isFinite(p.quantity) &&
+          p.quantity > 0 &&
+          Number.isFinite(p.avgEntryPrice) &&
+          p.avgEntryPrice > 0 &&
+          Number.isFinite(p.lastPrice) &&
+          p.lastPrice > 0
+        ) {
+          safePositions[k.toUpperCase()] = p;
+        }
+      }
+    }
+    this.positions = safePositions;
+    this.trades = Array.isArray(paper.trades)
+      ? paper.trades
+          .filter(
+            (t): t is PaperTrade =>
+              Boolean(t) &&
+              typeof t === "object" &&
+              typeof t.id === "string" &&
+              typeof t.symbol === "string" &&
+              Number.isFinite(t.quantity) &&
+              Number.isFinite(t.price),
+          )
+          .slice(0, 500)
+      : [];
+    this.cumulativeBuyFeesUsd = Number.isFinite(paper.cumulativeBuyFeesUsd)
+      ? (paper.cumulativeBuyFeesUsd as number)
+      : this.trades.filter((t) => t.side === "BUY").reduce((s, t) => s + t.feeUsd, 0);
+    this.cumulativeFeesUsd = Number.isFinite(paper.cumulativeFeesUsd)
+      ? (paper.cumulativeFeesUsd as number)
+      : this.trades.reduce((s, t) => s + t.feeUsd, 0);
+    this.cumulativeSlippageUsd = Number.isFinite(paper.cumulativeSlippageUsd)
+      ? (paper.cumulativeSlippageUsd as number)
+      : this.trades.reduce((s, t) => s + t.slippageUsd, 0);
+    this.processedClientOrderIds = Array.isArray(paper.processedClientOrderIds)
+      ? paper.processedClientOrderIds.filter((s): s is string => typeof s === "string").slice(-500)
+      : [];
     this.equityHistory =
       Array.isArray(paper.equityHistory) && paper.equityHistory.length > 0
-        ? paper.equityHistory.slice(-300)
+        ? paper.equityHistory
+            .filter((p) => p && Number.isFinite(p.timestamp) && Number.isFinite(p.equity))
+            .slice(-300)
         : [{ timestamp: Date.now(), equity: this.getEquity() }];
+    if (this.equityHistory.length === 0) {
+      this.equityHistory = [{ timestamp: Date.now(), equity: this.getEquity() }];
+    }
   }
 
   exportState(): PersistedOmniverseState["paper"] {
@@ -133,10 +215,14 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       realizedPnlUsd: this.realizedPnlUsd,
       dailyRealizedPnlUsd: this.dailyRealizedPnlUsd,
       dailyPnlDate: this.dailyPnlDate,
+      cumulativeBuyFeesUsd: Number(this.cumulativeBuyFeesUsd.toFixed(6)),
+      cumulativeFeesUsd: Number(this.cumulativeFeesUsd.toFixed(6)),
+      cumulativeSlippageUsd: Number(this.cumulativeSlippageUsd.toFixed(6)),
       orders: this.orders,
       positions: this.positions,
       trades: this.trades,
       equityHistory: this.equityHistory,
+      processedClientOrderIds: this.processedClientOrderIds,
     };
   }
 
@@ -213,8 +299,10 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     const openMatching = this.orders.filter(
       (o) => o.status === "OPEN" && o.type === "LIMIT" && o.symbol.toUpperCase() === key && o.limitPrice !== null,
     );
+    const allowedMarkets = this.guardEngine.getLimits().allowedMarketClasses;
     for (const openOrder of openMatching) {
       if (this.guardEngine.getKillSwitch().engaged) break;
+      if (!allowedMarkets.includes(openOrder.marketClass)) continue;
       const marketable =
         (openOrder.side === "BUY" && (openOrder.limitPrice as number) >= lastPrice) ||
         (openOrder.side === "SELL" && (openOrder.limitPrice as number) <= lastPrice);
@@ -275,9 +363,24 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       return { ok: false, code: "UNKNOWN_INSTRUMENT", error: `Unsupported symbol: ${request.symbol}` };
     }
 
+    const clientOrderId =
+      typeof request.clientOrderId === "string" && request.clientOrderId.trim()
+        ? request.clientOrderId.trim().slice(0, 64)
+        : undefined;
+    if (clientOrderId && this.processedClientOrderIds.includes(clientOrderId)) {
+      return {
+        ok: false,
+        code: "DUPLICATE_CLIENT_ORDER_ID",
+        error: `Order with clientOrderId "${clientOrderId}" has already been submitted.`,
+      };
+    }
+
     const quantity = Number(request.quantity);
     if (!Number.isFinite(quantity) || quantity <= 0) {
       return { ok: false, code: "INVALID_QUANTITY", error: "Order quantity must be a positive number." };
+    }
+    if (request.type === "LIMIT" && (!Number.isFinite(request.limitPrice) || (request.limitPrice as number) <= 0)) {
+      return { ok: false, code: "INVALID_LIMIT_PRICE", error: "LIMIT orders require a positive finite limitPrice." };
     }
 
     const refPrice =
@@ -293,7 +396,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     const reservedBuyCash = this.getReservedBuyCashUsd();
     const availableCash = Math.max(0, this.cashUsd - reservedBuyCash);
     if (request.side === "BUY") {
-      const estCost = quantity * validationPrice * (1 + (PAPER_FEE_BPS + PAPER_SLIPPAGE_BPS) / 10_000);
+      const slipMult = request.type === "MARKET" ? 1 + PAPER_SLIPPAGE_BPS / 10_000 : 1;
+      const estCost = quantity * validationPrice * slipMult * (1 + PAPER_FEE_BPS / 10_000);
       if (estCost > availableCash) {
         return {
           ok: false,
@@ -391,6 +495,12 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
 
     this.orders.unshift(resultOrder);
     if (this.orders.length > 300) this.orders.length = 300;
+    if (clientOrderId) {
+      this.processedClientOrderIds.push(clientOrderId);
+      if (this.processedClientOrderIds.length > 500) {
+        this.processedClientOrderIds.splice(0, this.processedClientOrderIds.length - 500);
+      }
+    }
     this.recordEquityPoint();
     this.onStateChange?.();
     this.recordSuccess(performance.now() - started);
@@ -431,13 +541,19 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
           prev.avgEntryPrice > 0 ? Number((((fillPrice - prev.avgEntryPrice) / prev.avgEntryPrice) * 100).toFixed(2)) : 0;
         prev.updatedAt = Date.now();
       }
+      this.cumulativeBuyFeesUsd += order.feeUsd;
+      this.cumulativeFeesUsd += order.feeUsd;
+      this.cumulativeSlippageUsd += order.slippageUsd;
     } else {
       const pos = this.positions[key];
+      if (!pos) return;
       const proceeds = order.quantity * fillPrice - order.feeUsd;
       this.cashUsd += proceeds;
       realizedPnl = (fillPrice - pos.avgEntryPrice) * order.quantity - order.feeUsd;
       this.realizedPnlUsd += realizedPnl;
       this.dailyRealizedPnlUsd += realizedPnl;
+      this.cumulativeFeesUsd += order.feeUsd;
+      this.cumulativeSlippageUsd += order.slippageUsd;
       const remaining = pos.quantity - order.quantity;
       if (remaining <= 1e-8) {
         delete this.positions[key];
@@ -491,16 +607,23 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
   }
 
   resetAccount(startingCashUsd = DEFAULT_INITIAL_CASH) {
-    const safeCash = Math.min(10_000_000, Math.max(1_000, Number(startingCashUsd) || DEFAULT_INITIAL_CASH));
+    const parsed = Number(startingCashUsd);
+    const safeCash = Number.isFinite(parsed)
+      ? Math.min(10_000_000, Math.max(1_000, parsed))
+      : DEFAULT_INITIAL_CASH;
     this.initialCashUsd = safeCash;
     this.cashUsd = safeCash;
     this.peakEquityUsd = safeCash;
     this.realizedPnlUsd = 0;
     this.dailyRealizedPnlUsd = 0;
+    this.cumulativeBuyFeesUsd = 0;
+    this.cumulativeFeesUsd = 0;
+    this.cumulativeSlippageUsd = 0;
     this.dailyPnlDate = utcDayKey();
     this.orders = [];
     this.positions = {};
     this.trades = [];
+    this.processedClientOrderIds = [];
     this.equityHistory = [{ timestamp: Date.now(), equity: safeCash }];
     this.onStateChange?.();
     return this.getSnapshot();

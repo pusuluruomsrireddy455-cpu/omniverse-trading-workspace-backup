@@ -148,7 +148,8 @@ export type StrategyId =
   | "RSI_MEAN_REVERSION"
   | "BOLLINGER_BREAKOUT"
   | "MACD_MOMENTUM"
-  | "DUAL_FACTOR_VOL";
+  | "DUAL_FACTOR_VOL"
+  | "VOL_CONFIRMED_EMA_ATR";
 
 export interface StrategyParamSpec {
   key: string;
@@ -162,10 +163,17 @@ export interface StrategyParamSpec {
 
 export interface StrategyDefinition {
   id: StrategyId;
+  version: string;
   name: string;
   category: "TREND" | "MEAN_REVERSION" | "BREAKOUT" | "MOMENTUM" | "HYBRID";
   division: BusinessDivision;
   description: string;
+  entryRule: string;
+  exitRule: string;
+  indicators: string[];
+  minBars: number;
+  supportsVolumeConfirmation: boolean;
+  assumptions: string[];
   params: StrategyParamSpec[];
   riskNotes: string;
 }
@@ -241,6 +249,8 @@ export interface ForecastResult {
   disclaimer: string;
 }
 
+export type BacktestExecutionTiming = "SIGNAL_CLOSE" | "NEXT_OPEN";
+
 export interface BacktestConfig {
   symbol: string;
   timeframe: Timeframe;
@@ -252,6 +262,9 @@ export interface BacktestConfig {
   slippageBps: number;
   spreadBps: number;
   outOfSamplePct: number; // 0..50
+  executionTiming?: BacktestExecutionTiming;
+  stopLossPct?: number; // Optional fixed stop-loss %, e.g. 3 => -3%
+  takeProfitPct?: number; // Optional fixed take-profit %, e.g. 6 => +6%
   candles: Candle[];
   provenance: DataProvenance;
   source: string;
@@ -270,11 +283,14 @@ export interface BacktestTrade {
   netPnl: number;
   returnPct: number;
   barsHeld: number;
+  exitReason?: "SIGNAL" | "STOP_LOSS" | "TAKE_PROFIT" | "END_OF_DATA";
   segment: "IN_SAMPLE" | "OUT_OF_SAMPLE";
 }
 
 export interface BacktestMetrics {
   netPnl: number;
+  grossPnl: number;
+  grossReturnPct: number;
   totalReturnPct: number;
   winRatePct: number;
   profitFactor: number | null;
@@ -282,8 +298,15 @@ export interface BacktestMetrics {
   maxDrawdownPct: number;
   sharpeRatio: number | null;
   sortinoRatio: number | null;
+  calmarRatio: number | null;
+  volatilityAnnualizedPct: number | null;
+  expectancyUsd: number;
   avgWin: number;
   avgLoss: number;
+  largestWinUsd: number;
+  largestLossUsd: number;
+  avgHoldingBars: number;
+  maxConsecutiveLosses: number;
   tradeCount: number;
   tradesPer100Bars: number;
   exposurePct: number;
@@ -301,6 +324,8 @@ export interface BacktestEquityPoint {
 
 export interface BacktestResult {
   id: string;
+  configHash: string;
+  strategyVersion: string;
   symbol: string;
   timeframe: Timeframe;
   strategyId: StrategyId;
@@ -308,14 +333,23 @@ export interface BacktestResult {
   params: Record<string, number>;
   provenance: DataProvenance;
   source: string;
+  executionTiming: BacktestExecutionTiming;
   periodStart: number;
   periodEnd: number;
   barCount: number;
   splitIndex: number;
+  inSampleRange: { start: number; end: number; bars: number };
+  outOfSampleRange: { start: number; end: number; bars: number } | null;
+  crossSplitTrades: number;
+  stopLossExits: number;
+  takeProfitExits: number;
+  forcedCloseAtEnd: boolean;
+  cashMinObserved: number;
   initialCapital: number;
   metrics: BacktestMetrics;
   inSampleMetrics: BacktestMetrics;
   outOfSampleMetrics: BacktestMetrics;
+  sampleAdequacy: "SUFFICIENT_SAMPLE" | "INSUFFICIENT_EVIDENCE";
   equityCurve: BacktestEquityPoint[];
   trades: BacktestTrade[];
   assumptions: string[];
@@ -383,6 +417,7 @@ export interface PaperOrderRequest {
   limitPrice?: number;
   referencePrice?: number;
   strategyId?: string;
+  clientOrderId?: string; // Optional idempotency key to prevent duplicate submissions
   mode?: string; // Explicitly checked to reject non-paper modes
 }
 
@@ -454,10 +489,14 @@ export interface PersistedOmniverseState {
     realizedPnlUsd: number;
     dailyRealizedPnlUsd: number;
     dailyPnlDate: string;
+    cumulativeBuyFeesUsd?: number;
+    cumulativeFeesUsd?: number;
+    cumulativeSlippageUsd?: number;
     orders: PaperOrder[];
     positions: Record<string, PaperPosition>;
     trades: PaperTrade[];
     equityHistory: { timestamp: number; equity: number }[];
+    processedClientOrderIds?: string[];
   };
   risk: {
     limits: RiskLimits;
@@ -467,4 +506,119 @@ export interface PersistedOmniverseState {
   researchNotes: ResearchNote[];
   journal: JournalEntry[];
   backtestHistory: BacktestResult[];
+}
+
+export type ValidationStatus =
+  | "RESEARCH_CANDIDATE"
+  | "FRAGILE"
+  | "OVERFIT_FLAGGED"
+  | "INSUFFICIENT_EVIDENCE";
+
+export interface SplitSegmentSummary {
+  segment: "TRAIN" | "VALIDATION" | "TEST";
+  startTimestamp: number;
+  endTimestamp: number;
+  barCount: number;
+  metrics: BacktestMetrics;
+  sampleAdequacy: "SUFFICIENT_SAMPLE" | "INSUFFICIENT_EVIDENCE";
+}
+
+export interface WalkForwardFoldResult {
+  foldIndex: number;
+  trainRange: { start: number; end: number; bars: number };
+  testRange: { start: number; end: number; bars: number };
+  trainReturnPct: number;
+  testReturnPct: number;
+  testTradeCount: number;
+  testMaxDrawdownPct: number;
+  testSharpeRatio: number | null;
+}
+
+export interface WalkForwardReport {
+  strategyId: StrategyId;
+  strategyVersion: string;
+  symbol: string;
+  timeframe: Timeframe;
+  provenance: DataProvenance;
+  folds: WalkForwardFoldResult[];
+  aggregateTestReturnPct: number | null;
+  meanFoldTestReturnPct: number | null;
+  positiveFoldRatePct: number | null;
+  status: "COMPLETED" | "INSUFFICIENT_EVIDENCE";
+  limitations: string[];
+}
+
+export interface CostSensitivityRow {
+  multiplier: number;
+  feeBps: number;
+  slippageBps: number;
+  spreadBps: number;
+  totalReturnPct: number;
+  netPnl: number;
+  tradeCount: number;
+  totalFees: number;
+  totalSlippageCost: number;
+}
+
+export interface ParamSensitivityRow {
+  paramKey: string;
+  value: number;
+  totalReturnPct: number;
+  maxDrawdownPct: number;
+  sharpeRatio: number | null;
+  tradeCount: number;
+}
+
+export interface RegimePerformanceRow {
+  regime: MarketRegime;
+  bars: number;
+  sharePct: number;
+  meanBarReturnPct: number;
+  strategyMeanReturnPct: number;
+}
+
+export interface RobustnessReport {
+  strategyId: StrategyId;
+  strategyVersion: string;
+  baselineParams: Record<string, number>;
+  baselineReturnPct: number;
+  oosReturnPct: number;
+  overfitFlags: string[];
+  costSensitivity: CostSensitivityRow[];
+  paramSensitivity: ParamSensitivityRow[];
+  paramReturnSpreadPct: number;
+  paramSignFlips: boolean;
+  regimeBreakdown: RegimePerformanceRow[];
+  validationStatus: ValidationStatus;
+  limitations: string[];
+}
+
+export interface StrategyComparisonEntry {
+  strategyId: StrategyId;
+  strategyVersion: string;
+  strategyName: string;
+  category: StrategyDefinition["category"];
+  params: Record<string, number>;
+  datasetRange: { start: number; end: number; barCount: number };
+  provenance: DataProvenance;
+  splits: SplitSegmentSummary[];
+  fullPeriodMetrics: BacktestMetrics;
+  robustness: RobustnessReport;
+  validationStatus: ValidationStatus;
+  limitations: string[];
+}
+
+export interface StrategyComparisonReport {
+  id: string;
+  symbol: string;
+  timeframe: Timeframe;
+  provenance: DataProvenance;
+  source: string;
+  datasetRange: { start: number; end: number; barCount: number };
+  costAssumptions: { feeBps: number; slippageBps: number; spreadBps: number; executionTiming: BacktestExecutionTiming };
+  splitPolicy: { trainPct: number; validationPct: number; testPct: number };
+  strategies: StrategyComparisonEntry[];
+  selectionPolicy: string;
+  disclaimer: string;
+  generatedAt: number;
 }

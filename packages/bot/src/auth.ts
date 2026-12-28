@@ -80,11 +80,20 @@ export interface RateLimitEntry {
  */
 export class AuthRateLimiter {
   private attempts = new Map<string, RateLimitEntry>();
+  private readonly maxEntries = 10_000;
 
   constructor(
     private readonly maxFailures = 10,
     private readonly windowMs = 15 * 60 * 1000,
   ) {}
+
+  private pruneExpired(now: number): void {
+    for (const [k, v] of this.attempts.entries()) {
+      if (now >= v.resetAt) {
+        this.attempts.delete(k);
+      }
+    }
+  }
 
   isBlocked(key: string, now = Date.now()): boolean {
     const entry = this.attempts.get(key);
@@ -99,6 +108,13 @@ export class AuthRateLimiter {
   recordFailure(key: string, now = Date.now()): void {
     const entry = this.attempts.get(key);
     if (!entry || now >= entry.resetAt) {
+      if (this.attempts.size >= this.maxEntries) {
+        this.pruneExpired(now);
+      }
+      if (this.attempts.size >= this.maxEntries) {
+        const oldestKey = this.attempts.keys().next().value;
+        if (oldestKey !== undefined) this.attempts.delete(oldestKey);
+      }
       this.attempts.set(key, { count: 1, resetAt: now + this.windowMs });
       return;
     }
@@ -107,6 +123,10 @@ export class AuthRateLimiter {
 
   reset(key: string): void {
     this.attempts.delete(key);
+  }
+
+  size(): number {
+    return this.attempts.size;
   }
 }
 
@@ -132,10 +152,13 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
 
   if (configuredHash) {
     const parts = configuredHash.split("$");
-    if (parts.length === 3 && parts[0] === SCRYPT_PREFIX && parts[2]?.length === SCRYPT_KEYLEN * 2) {
+    const validSalt = Boolean(parts[1]) && /^[0-9a-f]+$/i.test(parts[1]);
+    const validHash =
+      Boolean(parts[2]) && parts[2].length === SCRYPT_KEYLEN * 2 && /^[0-9a-f]+$/i.test(parts[2]);
+    if (parts.length === 3 && parts[0] === SCRYPT_PREFIX && validSalt && validHash) {
       passwordHash = configuredHash;
     } else {
-      reason = "ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<salt>$<hash>).";
+      reason = "ADMIN_PASSWORD_HASH format is invalid (expected scrypt$<saltHex>$<hashHex>).";
     }
   } else if (configuredPlaintext) {
     if (isWeakOrDefaultPassword(configuredPlaintext)) {

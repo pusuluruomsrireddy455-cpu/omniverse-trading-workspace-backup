@@ -1,5 +1,5 @@
 import { logger } from "@opentrader/logger";
-import { loadOmniverseState, saveOmniverseState } from "./persistence.js";
+import { getPersistenceStatus, loadOmniverseState, saveOmniverseState } from "./persistence.js";
 import { OmniDataEngine } from "./omni-data.js";
 import { OmniQuantEngine } from "./omni-quant.js";
 import { OmniIntelligenceEngine } from "./omni-intelligence.js";
@@ -62,6 +62,14 @@ export class OmniverseRegistry {
 
   private hydrate() {
     const saved = loadOmniverseState();
+    const pStatus = getPersistenceStatus();
+    if (pStatus.lastLoadError) {
+      logger.warn(`[OMNIVERSE] Failed to hydrate persisted state (${pStatus.lastLoadError}).`);
+      if (pStatus.corruptBackupPath) {
+        logger.warn(`[OMNIVERSE] Backed up unreadable state file to ${pStatus.corruptBackupPath}.`);
+      }
+      return;
+    }
     if (!saved) return;
     this.guard.hydrate(saved.risk);
     this.execute.hydrate(saved.paper);
@@ -71,9 +79,9 @@ export class OmniverseRegistry {
     logger.info("[OMNIVERSE] Hydrated persisted paper-trading & risk state.");
   }
 
-  persistNow() {
-    if (!this.persistEnabled) return;
-    saveOmniverseState({
+  persistNow(): boolean {
+    if (!this.persistEnabled) return true;
+    const ok = saveOmniverseState({
       version: 1,
       paper: this.execute.exportState(),
       risk: {
@@ -85,6 +93,25 @@ export class OmniverseRegistry {
       journal: this.performance.getJournal(),
       backtestHistory: this.backtest.getHistory(),
     });
+    if (!ok) {
+      logger.warn(`[OMNIVERSE] Persistence write failed: ${getPersistenceStatus().lastSaveError ?? "unknown error"}`);
+    }
+    return ok;
+  }
+
+  flushPersist(): boolean {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    return this.persistNow();
+  }
+
+  dispose() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
   }
 
   private schedulePersist() {
@@ -118,6 +145,7 @@ export class OmniverseRegistry {
       healthyCount,
       degradedCount,
       offlineCount,
+      persistence: getPersistenceStatus(),
       timestamp: Date.now(),
       engines: snapshots,
     };

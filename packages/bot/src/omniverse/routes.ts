@@ -1,7 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AdminAuthenticator } from "../auth.js";
 import { getOmniverseRegistry } from "./registry.js";
+import {
+  compareStrategies,
+  evaluateRobustness,
+  runResearchPipeline,
+  runWalkForwardValidation,
+} from "./omni-research.js";
 import type {
+  BacktestExecutionTiming,
   BusinessDivision,
   MarketClass,
   OrderSide,
@@ -17,8 +24,24 @@ const VALID_STRATEGIES: StrategyId[] = [
   "BOLLINGER_BREAKOUT",
   "MACD_MOMENTUM",
   "DUAL_FACTOR_VOL",
+  "VOL_CONFIRMED_EMA_ATR",
 ];
 const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"];
+
+function asPlainObject(val: unknown): Record<string, unknown> {
+  return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
+}
+
+function parseExecutionTiming(val: unknown): BacktestExecutionTiming {
+  return val === "NEXT_OPEN" ? "NEXT_OPEN" : "SIGNAL_CLOSE";
+}
+
+function parseOptionalBoundedNumber(val: unknown, min: number, max: number): number | undefined {
+  if (val === undefined || val === null || val === "") return undefined;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(max, Math.max(min, n));
+}
 
 function parseTimeframe(val: unknown, fallback: Timeframe = "1h"): Timeframe {
   return typeof val === "string" && VALID_TIMEFRAMES.includes(val as Timeframe)
@@ -320,7 +343,8 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     const symbol = typeof q.symbol === "string" && q.symbol.trim() ? q.symbol.trim() : "BTC/USDT";
     const timeframe = parseTimeframe(q.timeframe, "1h");
     const mode = parseMode(q.mode);
-    const horizon = Math.min(36, Math.max(3, Number(q.horizon) || 12));
+    const rawHorizon = Number(q.horizon);
+    const horizon = Number.isFinite(rawHorizon) ? Math.min(36, Math.max(3, Math.round(rawHorizon))) : 12;
 
     const series = await registry.data.getMarketSeries({ symbol, timeframe, limit: 140, mode });
     if (series.candles.length < 30) {
@@ -342,7 +366,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
   // --- Engine 5: Backtest (pure read-only paper simulation) ---
   fastify.post("/api/omniverse/backtest", async (req, reply) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const symbol = typeof body.symbol === "string" && body.symbol.trim() ? body.symbol.trim() : "BTC/USDT";
     const timeframe = parseTimeframe(body.timeframe, "1h");
     const strategyId =
@@ -352,16 +376,30 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     const mode = parseMode(body.mode);
     const limit = parseLimit(body.limit, 220);
 
-    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
-    let btCandles = series.candles;
+    let startMs: number | null = null;
+    let endMs: number | null = null;
     if (typeof body.startDate === "string" && body.startDate.trim()) {
-      const startMs = Date.parse(body.startDate);
-      if (Number.isFinite(startMs)) btCandles = btCandles.filter((c) => c.timestamp >= startMs);
+      const parsed = Date.parse(body.startDate);
+      if (!Number.isFinite(parsed)) {
+        return reply.status(400).send({ ok: false, code: "INVALID_DATE", error: "Invalid startDate format." });
+      }
+      startMs = parsed;
     }
     if (typeof body.endDate === "string" && body.endDate.trim()) {
-      const endMs = Date.parse(body.endDate) + 86_399_999;
-      if (Number.isFinite(endMs)) btCandles = btCandles.filter((c) => c.timestamp <= endMs);
+      const parsed = Date.parse(body.endDate);
+      if (!Number.isFinite(parsed)) {
+        return reply.status(400).send({ ok: false, code: "INVALID_DATE", error: "Invalid endDate format." });
+      }
+      endMs = parsed + 86_399_999;
     }
+    if (startMs !== null && endMs !== null && startMs > endMs) {
+      return reply.status(400).send({ ok: false, code: "INVALID_DATE_RANGE", error: "startDate must precede endDate." });
+    }
+
+    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
+    let btCandles = series.candles;
+    if (startMs !== null) btCandles = btCandles.filter((c) => c.timestamp >= startMs!);
+    if (endMs !== null) btCandles = btCandles.filter((c) => c.timestamp <= endMs!);
     if (btCandles.length < 30) {
       return reply.status(422).send({
         ok: false,
@@ -370,7 +408,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
       });
     }
 
-    const rawParams = body.params && typeof body.params === "object" ? (body.params as Record<string, unknown>) : {};
+    const rawParams = asPlainObject(body.params);
     const params: Record<string, number> = {};
     for (const [k, v] of Object.entries(rawParams)) {
       const n = Number(v);
@@ -393,12 +431,159 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
       slippageBps: clamp(body.slippageBps, 0, 100, 3),
       spreadBps: clamp(body.spreadBps, 0, 100, 4),
       outOfSamplePct: clamp(body.outOfSamplePct, 0, 50, 25),
+      executionTiming: parseExecutionTiming(body.executionTiming),
+      stopLossPct: parseOptionalBoundedNumber(body.stopLossPct, 0.25, 50),
+      takeProfitPct: parseOptionalBoundedNumber(body.takeProfitPct, 0.25, 200),
       candles: btCandles,
       provenance: series.provenance,
       source: series.source,
     });
 
     return { ok: true, result };
+  });
+
+  // --- Stage F: Quantitative Research & Strategy Comparison (read-only simulation) ---
+  fastify.post("/api/omniverse/research/compare", async (req, reply) => {
+    const body = asPlainObject(req.body);
+    const symbol = typeof body.symbol === "string" && body.symbol.trim() ? body.symbol.trim() : "BTC/USDT";
+    const timeframe = parseTimeframe(body.timeframe, "1h");
+    const mode = parseMode(body.mode);
+    const limit = parseLimit(body.limit, 240);
+    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
+    if (series.candles.length < 30) {
+      return reply.status(422).send({
+        ok: false,
+        provenance: series.provenance,
+        error: "Insufficient validated candles for strategy comparison (minimum 30 required).",
+      });
+    }
+    const strategyIds = Array.isArray(body.strategyIds)
+      ? body.strategyIds.filter(
+          (id): id is StrategyId => typeof id === "string" && VALID_STRATEGIES.includes(id as StrategyId),
+        )
+      : undefined;
+    const clamp = (v: unknown, min: number, max: number, fb: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
+    };
+    const report = compareStrategies(registry.quant, registry.backtest, {
+      symbol: series.symbol,
+      timeframe,
+      candles: series.candles,
+      provenance: series.provenance,
+      source: series.source,
+      strategyIds,
+      initialCapital: clamp(body.initialCapital, 500, 10_000_000, 100_000),
+      positionSizePct: clamp(body.positionSizePct, 5, 100, 50),
+      feeBps: clamp(body.feeBps, 0, 100, 6),
+      slippageBps: clamp(body.slippageBps, 0, 100, 3),
+      spreadBps: clamp(body.spreadBps, 0, 100, 4),
+      executionTiming: body.executionTiming === "SIGNAL_CLOSE" ? "SIGNAL_CLOSE" : "NEXT_OPEN",
+      stopLossPct: parseOptionalBoundedNumber(body.stopLossPct, 0.25, 50),
+      takeProfitPct: parseOptionalBoundedNumber(body.takeProfitPct, 0.25, 200),
+      trainPct: clamp(body.trainPct, 40, 75, 60),
+      validationPct: clamp(body.validationPct, 10, 30, 20),
+    });
+    return { ok: true, report };
+  });
+
+  fastify.post("/api/omniverse/research/walk-forward", async (req, reply) => {
+    const body = asPlainObject(req.body);
+    const symbol = typeof body.symbol === "string" && body.symbol.trim() ? body.symbol.trim() : "BTC/USDT";
+    const timeframe = parseTimeframe(body.timeframe, "1h");
+    const mode = parseMode(body.mode);
+    const limit = parseLimit(body.limit, 240);
+    const strategyId =
+      typeof body.strategyId === "string" && VALID_STRATEGIES.includes(body.strategyId as StrategyId)
+        ? (body.strategyId as StrategyId)
+        : "EMA_CROSSOVER";
+    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
+    if (series.candles.length < 30) {
+      return reply.status(422).send({
+        ok: false,
+        provenance: series.provenance,
+        error: "Insufficient validated candles for walk-forward validation.",
+      });
+    }
+    const rawParams = asPlainObject(body.params);
+    const params: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) params[k] = n;
+    }
+    const report = runWalkForwardValidation(registry.quant, registry.backtest, {
+      symbol: series.symbol,
+      timeframe,
+      candles: series.candles,
+      provenance: series.provenance,
+      source: series.source,
+      strategyId,
+      params,
+      foldCount: Number.isFinite(Number(body.foldCount)) ? Number(body.foldCount) : 3,
+      executionTiming: body.executionTiming === "SIGNAL_CLOSE" ? "SIGNAL_CLOSE" : "NEXT_OPEN",
+    });
+    return { ok: true, report };
+  });
+
+  fastify.post("/api/omniverse/research/robustness", async (req, reply) => {
+    const body = asPlainObject(req.body);
+    const symbol = typeof body.symbol === "string" && body.symbol.trim() ? body.symbol.trim() : "BTC/USDT";
+    const timeframe = parseTimeframe(body.timeframe, "1h");
+    const mode = parseMode(body.mode);
+    const limit = parseLimit(body.limit, 240);
+    const strategyId =
+      typeof body.strategyId === "string" && VALID_STRATEGIES.includes(body.strategyId as StrategyId)
+        ? (body.strategyId as StrategyId)
+        : "EMA_CROSSOVER";
+    const series = await registry.data.getMarketSeries({ symbol, timeframe, limit, mode });
+    if (series.candles.length < 30) {
+      return reply.status(422).send({
+        ok: false,
+        provenance: series.provenance,
+        error: "Insufficient validated candles for robustness evaluation.",
+      });
+    }
+    const rawParams = asPlainObject(body.params);
+    const params: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) params[k] = n;
+    }
+    const report = evaluateRobustness(registry.quant, registry.backtest, {
+      symbol: series.symbol,
+      timeframe,
+      candles: series.candles,
+      provenance: series.provenance,
+      source: series.source,
+      strategyId,
+      params,
+      executionTiming: body.executionTiming === "SIGNAL_CLOSE" ? "SIGNAL_CLOSE" : "NEXT_OPEN",
+    });
+    return { ok: true, report };
+  });
+
+  fastify.post("/api/omniverse/research/pipeline", async (req, reply) => {
+    const body = asPlainObject(req.body);
+    const symbol = typeof body.symbol === "string" && body.symbol.trim() ? body.symbol.trim() : "BTC/USDT";
+    const timeframe = parseTimeframe(body.timeframe, "1h");
+    const mode = parseMode(body.mode);
+    const limit = parseLimit(body.limit, 200);
+    const strategyId =
+      typeof body.strategyId === "string" && VALID_STRATEGIES.includes(body.strategyId as StrategyId)
+        ? (body.strategyId as StrategyId)
+        : "EMA_CROSSOVER";
+    const result = await runResearchPipeline(registry, {
+      symbol,
+      timeframe,
+      strategyId,
+      limit,
+      mode,
+      executionTiming: body.executionTiming === "SIGNAL_CLOSE" ? "SIGNAL_CLOSE" : "NEXT_OPEN",
+    });
+    if (!result.ok) {
+      return reply.status(422).send(result);
+    }
+    return result;
   });
 
   fastify.get("/api/omniverse/backtests", async () => {
@@ -452,7 +637,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
   // --- Protected Admin Mutations (fail-closed scrypt auth required) ---
   fastify.post("/api/omniverse/orders", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const rawSide = typeof body.side === "string" ? body.side.toUpperCase() : "";
     const rawType = typeof body.type === "string" ? body.type.toUpperCase() : "";
     if (rawSide !== "BUY" && rawSide !== "SELL") {
@@ -489,6 +674,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
       limitPrice,
       referencePrice,
       strategyId: typeof body.strategyId === "string" ? body.strategyId : "MANUAL_PAPER",
+      clientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
       mode: typeof body.mode === "string" ? body.mode : "PAPER_ONLY",
     });
 
@@ -510,7 +696,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
   fastify.post("/api/omniverse/portfolio/reset", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const startingCash = body.startingCashUsd !== undefined ? Number(body.startingCashUsd) : 100_000;
     const snapshot = registry.execute.resetAccount(startingCash);
     return { ok: true, portfolio: snapshot };
@@ -518,14 +704,14 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
   fastify.post("/api/omniverse/risk/limits", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const limits = registry.guard.updateLimits(body, process.env.ADMIN_DISPLAY_NAME || "Admin");
     return { ok: true, limits };
   });
 
   fastify.post("/api/omniverse/risk/kill-switch", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const engaged = Boolean(body.engaged);
     const reason = typeof body.reason === "string" ? body.reason : null;
     const killSwitch = registry.guard.setKillSwitch(engaged, reason, process.env.ADMIN_DISPLAY_NAME || "Admin");
@@ -534,7 +720,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
   fastify.post("/api/omniverse/notes", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const title = typeof body.title === "string" ? body.title.trim() : "";
     const summary = typeof body.summary === "string" ? body.summary.trim() : "";
     if (!title || !summary) {
@@ -558,7 +744,7 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
 
   fastify.post("/api/omniverse/journal", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = asPlainObject(req.body);
     const title = typeof body.title === "string" ? body.title.trim() : "";
     const rationale = typeof body.rationale === "string" ? body.rationale.trim() : "";
     if (!title || !rationale) {

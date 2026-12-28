@@ -64,7 +64,14 @@ export class OmniIntelligenceEngine extends BaseOmniverseEngine {
   }
 
   hydrateNotes(notes: ResearchNote[]) {
-    this.notes = Array.isArray(notes) ? notes.slice(0, 200) : [];
+    this.notes = Array.isArray(notes)
+      ? notes
+          .filter(
+            (n): n is ResearchNote =>
+              Boolean(n) && typeof n === "object" && typeof n.id === "string" && typeof n.title === "string",
+          )
+          .slice(0, 200)
+      : [];
   }
 
   getNotes(symbol?: string): ResearchNote[] {

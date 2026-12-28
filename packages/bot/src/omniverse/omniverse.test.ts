@@ -74,7 +74,7 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
 
     const reg = createTestRegistry();
     const strategies = reg.quant.listStrategies();
-    expect(strategies).toHaveLength(5);
+    expect(strategies).toHaveLength(6);
     for (const s of strategies) {
       const { signals } = reg.quant.generateSignals(s.id, candles, {});
       expect(signals).toHaveLength(candles.length);

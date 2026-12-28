@@ -7,5 +7,7 @@ export * from "./omni-backtest.js";
 export * from "./omni-guard.js";
 export * from "./omni-execute.js";
 export * from "./omni-performance.js";
+export * from "./omni-research.js";
+export * from "./persistence.js";
 export * from "./registry.js";
 export * from "./routes.js";
