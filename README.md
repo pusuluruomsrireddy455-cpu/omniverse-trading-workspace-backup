@@ -4,6 +4,8 @@ Institutional quantitative research and paper-trading platform built on the Open
 
 > **Safety Notice**: `PAPER_TRADING_ONLY=true` is permanently enforced across the runtime. Live-money execution and real broker routing are disabled, and every paper order must pass fail-closed `OMNI GUARD` validation. Historical simulations and research metrics do not indicate future profitability or live-trading readiness.
 
+> **Stage G & H Guide** (Financial Technology Products `P1`–`P3`, `/api/v1/*`, Monitoring, Backup/Restore, Incident Response & Paper Soak Testing): [`docs/STAGE_GH_OPERATIONS_AND_PRODUCTS.md`](docs/STAGE_GH_OPERATIONS_AND_PRODUCTS.md)
+
 ---
 
 ## Architecture — Eight Intelligence Engines

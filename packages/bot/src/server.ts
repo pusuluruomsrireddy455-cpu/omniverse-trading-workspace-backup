@@ -8,6 +8,11 @@ import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import { appRouter } from "@opentrader/trpc";
 import { adminAuth, createContext } from "./trpc.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
+import { registerOmniverseV1Routes } from "./omniverse/products/routes.js";
+import { getCorrelationId } from "./omniverse/products/product-registry.js";
+import { getHealthMonitor } from "./omniverse/ops/health-monitor.js";
+import { getOpsLogger } from "./omniverse/ops/structured-logger.js";
+import { loadAndValidateOpsConfig } from "./omniverse/ops/config.js";
 import { getOmniverseRegistry } from "./omniverse/registry.js";
 
 // Path to the current file
@@ -21,7 +26,7 @@ export type CreateServerOptions = {
 };
 
 const BLOCKED_PATH_PATTERN =
-  /(^|\/)(\.env.*|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite3?|.*\.pem|.*\.key|opentrader_data|omniverse-state\.json.*|opentrader-dev\.zip|docker-compose\.ya?ml|dockerfile|pro\.dockerfile|pass|package\.json|package-lock\.json|bun\.lock|tsconfig.*\.json|vitest\.config\.ts|.*\.(mov|mp4|mkv|avi|webm|ts|tsx|mjs|map))(\/|$|\?)/i;
+  /(^|\/)(\.env.*|\.git|dev\.db|.*\.db(-wal|-shm|-journal)?|.*\.sqlite3?|.*\.pem|.*\.key|opentrader_data|omniverse-state\.json.*|opentrader-dev\.zip|backups|docs|dts|docker-compose\.ya?ml|dockerfile|pro\.dockerfile|pass|package\.json|package-lock\.json|bun\.lock|tsconfig.*\.json|vitest\.config\.ts|.*\.(mov|mp4|mkv|avi|webm|ts|tsx|mjs|map|bak|tmp|sql)|.*\.corrupt\..*)(\/|$|\?)/i;
 
 const APPROVED_ASSET_EXT_PATTERN = /\.(png|jpe?g|webp|svg|ico)$/i;
 
@@ -46,7 +51,9 @@ function parseAllowedOrigins(): string[] {
 export const createServer = (params: CreateServerOptions) => {
   const fastify = Fastify({
     logger: false,
-    maxParamLength: 1000,
+    routerOptions: {
+      maxParamLength: 1000,
+    },
     bodyLimit: 256 * 1024, // 256 KiB explicit request size cap
   });
   const legacyStaticDir = path.resolve(__dirname, params.frontendDistPath);
@@ -55,22 +62,43 @@ export const createServer = (params: CreateServerOptions) => {
   const hasOmniverseUi = fs.existsSync(path.join(omniverseUiDir, "index.html"));
   const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
   const allowedOrigins = parseAllowedOrigins();
+  const opsConfig = loadAndValidateOpsConfig();
+  const opsLogger = getOpsLogger();
+  const healthMonitor = getHealthMonitor();
 
-  // Block requests attempting path traversal, double-encoding bypass, unapproved asset types, or access to sensitive files
+  opsLogger.log({
+    level: opsConfig.warnings.length > 0 ? "WARN" : "INFO",
+    category: "SYSTEM",
+    event: "SERVER_BOOT_CONFIG",
+    message: `Initialized Omniverse server config (paperTradingOnly=true, authConfigured=${opsConfig.adminAuthConfigured}, warnings=${opsConfig.warnings.length}).`,
+  });
+
+  // Assign correlation IDs and block traversal, multi-encoding bypasses, unapproved assets, or sensitive paths
   fastify.addHook("onRequest", async (req, reply) => {
+    const reqId = getCorrelationId(req);
+    (req as { omniverseStartMs?: number; omniverseCorrelationId?: string }).omniverseStartMs = performance.now();
+    (req as { omniverseStartMs?: number; omniverseCorrelationId?: string }).omniverseCorrelationId = reqId;
+    reply.header("X-Correlation-Id", reqId);
+
     const rawUrl = req.url || "";
+    const rawPathOnly = rawUrl.split("?")[0] || "";
+    if (/%2f|%5c/i.test(rawPathOnly)) {
+      return reply.status(403).send({ error: "Forbidden" });
+    }
+
     let decodedUrl = rawUrl;
     try {
-      decodedUrl = decodeURIComponent(rawUrl);
-      // Decode a second time to defeat double-encoded traversal (%252e%252e, %252f, etc.)
+      for (let pass = 0; pass < 4; pass += 1) {
+        const next = decodeURIComponent(decodedUrl);
+        if (next.includes("..") || next.includes("\\") || next.includes("\0") || BLOCKED_PATH_PATTERN.test(next)) {
+          return reply.status(403).send({ error: "Forbidden" });
+        }
+        if (next === decodedUrl) break;
+        decodedUrl = next;
+      }
       if (decodedUrl.includes("%")) {
-        const doubleDecoded = decodeURIComponent(decodedUrl);
-        if (
-          doubleDecoded.includes("..") ||
-          doubleDecoded.includes("\\") ||
-          doubleDecoded.includes("\0") ||
-          BLOCKED_PATH_PATTERN.test(doubleDecoded)
-        ) {
+        // Still encoded after 4 decoding rounds — reject defensively
+        if (/%2e|%2f|%5c|%00/i.test(decodedUrl)) {
           return reply.status(403).send({ error: "Forbidden" });
         }
       }
@@ -94,7 +122,6 @@ export const createServer = (params: CreateServerOptions) => {
     }
   });
 
-  // Add defensive iframe-compatible security headers to all responses
   fastify.addHook("onSend", async (req, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -104,6 +131,22 @@ export const createServer = (params: CreateServerOptions) => {
       reply.header("Cache-Control", "no-store");
     }
     return payload;
+  });
+
+  fastify.addHook("onResponse", async (req, reply) => {
+    if (!req.url.startsWith("/api/")) return;
+    const meta = req as { omniverseStartMs?: number; omniverseCorrelationId?: string };
+    const durationMs = meta.omniverseStartMs !== undefined ? performance.now() - meta.omniverseStartMs : 0;
+    healthMonitor.recordHttpRequest(reply.statusCode, durationMs);
+    if (reply.statusCode >= 500) {
+      opsLogger.log({
+        level: "ERROR",
+        category: "API",
+        correlationId: meta.omniverseCorrelationId,
+        event: "HTTP_5XX",
+        message: `${req.method} ${req.url.split("?")[0]} returned HTTP ${reply.statusCode}.`,
+      });
+    }
   });
 
   // Prevent leaking stack traces or sensitive runtime details in error responses
@@ -156,8 +199,11 @@ export const createServer = (params: CreateServerOptions) => {
     dotfiles: "deny",
   });
 
-  // Register Omniverse 8-engine REST API routes
+  // Register Omniverse 8-engine REST API routes (backward-compatible)
   registerOmniverseRoutes(fastify, adminAuth);
+
+  // Register versioned Stage G fintech product APIs and Stage H operational APIs
+  registerOmniverseV1Routes(fastify, adminAuth);
 
   // Preserve existing OpenTrader tRPC API
   fastify.register(fastifyTRPCPlugin, {
@@ -189,9 +235,11 @@ export const createServer = (params: CreateServerOptions) => {
     },
     close: async () => {
       try {
-        getOmniverseRegistry().persistNow();
+        const reg = getOmniverseRegistry();
+        reg.flushPersist();
+        reg.dispose();
       } catch {
-        // Best-effort flush on shutdown
+        // Best-effort flush and timer cleanup on shutdown
       }
       await fastify.close();
     },

@@ -308,7 +308,7 @@ export class OmniBacktestEngine extends BaseOmniverseEngine {
         fees: Number(totalFees.toFixed(2)),
         slippageCost: Number(totalSlip.toFixed(2)),
         netPnl: Number(netPnl.toFixed(2)),
-        returnPct: Number(((netPnl / Math.max(1e-9, positionQty * entryPrice)) * 100).toFixed(2)),
+        returnPct: Number(((netPnl / Math.max(1e-9, positionQty * entryPrice + entryFee)) * 100).toFixed(2)),
         barsHeld: Math.max(1, barIndex - entryBarIndex),
         exitReason,
         segment,
