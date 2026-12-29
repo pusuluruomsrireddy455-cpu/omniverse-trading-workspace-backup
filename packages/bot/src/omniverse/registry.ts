@@ -1,4 +1,9 @@
 import { logger } from "@opentrader/logger";
+import { BoardroomManager } from "./boardroom/manager.js";
+import type { PersistedBoardroomState } from "./boardroom/types.js";
+import { BrokerConnectionManager } from "./brokers/manager.js";
+import { IndiaPaperPortfolioManager, type IndiaPaperPortfolioState } from "./india-paper.js";
+import { PaperAutomationController } from "./paper-automation.js";
 import { getPersistenceStatus, loadOmniverseState, saveOmniverseState } from "./persistence.js";
 import { OmniDataEngine } from "./omni-data.js";
 import { OmniQuantEngine } from "./omni-quant.js";
@@ -19,7 +24,12 @@ export class OmniverseRegistry {
   readonly guard: OmniGuardEngine;
   readonly execute: OmniExecuteEngine;
   readonly performance: OmniPerformanceEngine;
+  readonly brokers: BrokerConnectionManager;
+  readonly indiaPaper: IndiaPaperPortfolioManager;
+  readonly automation: PaperAutomationController;
+  readonly boardroom: BoardroomManager;
 
+  private indiaWatchlist: string[] = ["NIFTY50", "BANKNIFTY", "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "NIFTYBEES.NS"];
   private engines: EngineContract[];
   private persistEnabled: boolean;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -43,6 +53,11 @@ export class OmniverseRegistry {
     this.guard = new OmniGuardEngine(persistImmediate);
     this.execute = new OmniExecuteEngine(this.data, this.guard, persistImmediate);
     this.performance = new OmniPerformanceEngine(this.execute, this.backtest, scheduleSave);
+    this.brokers = new BrokerConnectionManager();
+    this.data.setBrokerQuoteHook((instrument) => this.brokers.tryFetchIndianQuote(instrument));
+    this.indiaPaper = new IndiaPaperPortfolioManager(this.data, this.guard, persistImmediate);
+    this.automation = new PaperAutomationController();
+    this.boardroom = new BoardroomManager(persistImmediate);
 
     this.engines = [
       this.data,
@@ -60,6 +75,33 @@ export class OmniverseRegistry {
     }
   }
 
+  getIndiaWatchlist(): string[] {
+    return [...this.indiaWatchlist];
+  }
+
+  addToIndiaWatchlist(symbol: string): { ok: boolean; watchlist: string[]; error?: string } {
+    const inst = this.data.getInstrument(symbol);
+    if (!inst || inst.marketClass !== "NSE_BSE") {
+      return { ok: false, watchlist: this.getIndiaWatchlist(), error: `Unsupported Indian instrument: ${symbol}` };
+    }
+    const key = inst.symbol;
+    if (!this.indiaWatchlist.includes(key)) {
+      if (this.indiaWatchlist.length >= 30) {
+        return { ok: false, watchlist: this.getIndiaWatchlist(), error: "Watchlist limit (30 symbols) reached." };
+      }
+      this.indiaWatchlist.push(key);
+      this.schedulePersist();
+    }
+    return { ok: true, watchlist: this.getIndiaWatchlist() };
+  }
+
+  removeFromIndiaWatchlist(symbol: string): { ok: boolean; watchlist: string[] } {
+    const upper = symbol.trim().toUpperCase();
+    this.indiaWatchlist = this.indiaWatchlist.filter((s) => s.toUpperCase() !== upper);
+    this.schedulePersist();
+    return { ok: true, watchlist: this.getIndiaWatchlist() };
+  }
+
   private hydrate() {
     const saved = loadOmniverseState();
     const pStatus = getPersistenceStatus();
@@ -73,6 +115,18 @@ export class OmniverseRegistry {
     if (!saved) return;
     this.guard.hydrate(saved.risk);
     this.execute.hydrate(saved.paper);
+    if (saved.indiaPortfolios) {
+      this.indiaPaper.hydrate(saved.indiaPortfolios as Record<string, IndiaPaperPortfolioState>);
+    }
+    if (Array.isArray(saved.indiaWatchlist)) {
+      const cleaned = saved.indiaWatchlist
+        .filter((s): s is string => typeof s === "string" && Boolean(this.data.getInstrument(s)))
+        .slice(0, 30);
+      if (cleaned.length > 0) this.indiaWatchlist = Array.from(new Set(cleaned));
+    }
+    if (saved.boardroom) {
+      this.boardroom.hydrate(saved.boardroom as Partial<PersistedBoardroomState>);
+    }
     if (saved.researchNotes) this.intelligence.hydrateNotes(saved.researchNotes);
     if (saved.journal) this.performance.hydrateJournal(saved.journal);
     if (saved.backtestHistory) this.backtest.hydrateHistory(saved.backtestHistory);
@@ -92,6 +146,9 @@ export class OmniverseRegistry {
       researchNotes: this.intelligence.getNotes(),
       journal: this.performance.getJournal(),
       backtestHistory: this.backtest.getHistory(),
+      indiaPortfolios: this.indiaPaper?.exportState(),
+      indiaWatchlist: this.indiaWatchlist,
+      boardroom: this.boardroom?.exportState(),
     });
     if (!ok) {
       logger.warn(`[OMNIVERSE] Persistence write failed: ${getPersistenceStatus().lastSaveError ?? "unknown error"}`);

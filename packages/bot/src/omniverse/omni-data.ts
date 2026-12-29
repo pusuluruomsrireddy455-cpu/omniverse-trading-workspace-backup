@@ -1,4 +1,5 @@
 import { BaseOmniverseEngine } from "./engine-base.js";
+import { getIndianMarketSession } from "./india-market.js";
 import type {
   Candle,
   DataProvenance,
@@ -6,7 +7,9 @@ import type {
   Instrument,
   MarketClass,
   MarketSeriesResult,
+  MarketSessionState,
   Timeframe,
+  VerifiedQuote,
 } from "./types.js";
 
 const TIMEFRAME_MS: Record<Timeframe, number> = {
@@ -36,139 +39,211 @@ const YAHOO_INTERVAL: Record<Timeframe, { interval: string; range: string }> = {
 export const OMNIVERSE_INSTRUMENTS: Instrument[] = [
   // Crypto (public read-only market data)
   {
-    symbol: "BTC/USDT",
-    displayName: "Bitcoin / Tether",
-    marketClass: "CRYPTO",
-    venue: "Public Crypto Feed",
-    baseCurrency: "BTC",
-    quoteCurrency: "USDT",
-    providerSymbol: "BTCUSDT",
-    minQty: 0.0001,
-    tickSize: 0.01,
+    symbol: "BTC/USDT", displayName: "Bitcoin / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "BTC", quoteCurrency: "USDT", providerSymbol: "BTCUSDT",
+    minQty: 0.0001, tickSize: 0.01, tradable: true,
   },
   {
-    symbol: "ETH/USDT",
-    displayName: "Ethereum / Tether",
-    marketClass: "CRYPTO",
-    venue: "Public Crypto Feed",
-    baseCurrency: "ETH",
-    quoteCurrency: "USDT",
-    providerSymbol: "ETHUSDT",
-    minQty: 0.001,
-    tickSize: 0.01,
+    symbol: "ETH/USDT", displayName: "Ethereum / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "ETH", quoteCurrency: "USDT", providerSymbol: "ETHUSDT",
+    minQty: 0.001, tickSize: 0.01, tradable: true,
   },
   {
-    symbol: "SOL/USDT",
-    displayName: "Solana / Tether",
-    marketClass: "CRYPTO",
-    venue: "Public Crypto Feed",
-    baseCurrency: "SOL",
-    quoteCurrency: "USDT",
-    providerSymbol: "SOLUSDT",
-    minQty: 0.01,
-    tickSize: 0.01,
+    symbol: "SOL/USDT", displayName: "Solana / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "SOL", quoteCurrency: "USDT", providerSymbol: "SOLUSDT",
+    minQty: 0.01, tickSize: 0.01, tradable: true,
   },
   {
-    symbol: "XRP/USDT",
-    displayName: "XRP / Tether",
-    marketClass: "CRYPTO",
-    venue: "Public Crypto Feed",
-    baseCurrency: "XRP",
-    quoteCurrency: "USDT",
-    providerSymbol: "XRPUSDT",
-    minQty: 1,
-    tickSize: 0.0001,
+    symbol: "XRP/USDT", displayName: "XRP / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "XRP", quoteCurrency: "USDT", providerSymbol: "XRPUSDT",
+    minQty: 1, tickSize: 0.0001, tradable: true,
   },
-  // NSE / BSE (Indian Equities & Indices — delayed public feed adapter)
+
+  // Indian Benchmark & Sector Indices (non-tradable in cash segment; use ETFs for cash paper trading)
   {
-    symbol: "NIFTY50",
-    displayName: "NIFTY 50 Index",
-    marketClass: "NSE_BSE",
-    venue: "NSE India",
-    baseCurrency: "INR",
-    quoteCurrency: "INR",
-    providerSymbol: "^NSEI",
-    minQty: 1,
-    tickSize: 0.05,
+    symbol: "NIFTY50", displayName: "NIFTY 50 Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY 50", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^NSEI", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY 50", upstox: "NSE_INDEX|Nifty 50", dhan: { securityId: "13", exchangeSegment: "IDX_I" } },
   },
   {
-    symbol: "RELIANCE.NS",
-    displayName: "Reliance Industries",
-    marketClass: "NSE_BSE",
-    venue: "NSE India",
-    baseCurrency: "RELIANCE",
-    quoteCurrency: "INR",
-    providerSymbol: "RELIANCE.NS",
-    minQty: 1,
-    tickSize: 0.05,
+    symbol: "BANKNIFTY", displayName: "NIFTY Bank Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY BANK", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^NSEBANK", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY BANK", upstox: "NSE_INDEX|Nifty Bank", dhan: { securityId: "25", exchangeSegment: "IDX_I" } },
   },
   {
-    symbol: "TCS.NS",
-    displayName: "Tata Consultancy Services",
-    marketClass: "NSE_BSE",
-    venue: "NSE India",
-    baseCurrency: "TCS",
-    quoteCurrency: "INR",
-    providerSymbol: "TCS.NS",
-    minQty: 1,
-    tickSize: 0.05,
+    symbol: "NIFTYNEXT50", displayName: "NIFTY Next 50 Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY NEXT 50", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^NSMIDCP", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY NEXT 50", upstox: "NSE_INDEX|Nifty Next 50" },
   },
+  {
+    symbol: "SENSEX", displayName: "BSE SENSEX Index", marketClass: "NSE_BSE", venue: "BSE India",
+    exchange: "BSE", segment: "INDEX", tradingsymbol: "SENSEX", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^BSESN", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "BSE:SENSEX", upstox: "BSE_INDEX|SENSEX", dhan: { securityId: "51", exchangeSegment: "IDX_I" } },
+  },
+  {
+    symbol: "NIFTYIT", displayName: "NIFTY IT Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY IT", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^CNXIT", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY IT", upstox: "NSE_INDEX|Nifty IT" },
+  },
+  {
+    symbol: "NIFTYPHARMA", displayName: "NIFTY Pharma Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY PHARMA", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^CNXPHARMA", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY PHARMA", upstox: "NSE_INDEX|Nifty Pharma" },
+  },
+  {
+    symbol: "NIFTYAUTO", displayName: "NIFTY Auto Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY AUTO", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^CNXAUTO", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY AUTO", upstox: "NSE_INDEX|Nifty Auto" },
+  },
+  {
+    symbol: "NIFTYFMCG", displayName: "NIFTY FMCG Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY FMCG", baseCurrency: "INR", quoteCurrency: "INR",
+    providerSymbol: "^CNXFMCG", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
+    brokerSymbols: { kite: "NSE:NIFTY FMCG", upstox: "NSE_INDEX|Nifty FMCG" },
+  },
+
+  // Liquid NSE Equities (INR cash segment)
+  {
+    symbol: "RELIANCE.NS", displayName: "Reliance Industries Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
+    providerSymbol: "RELIANCE.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:RELIANCE", upstox: "NSE_EQ|INE002A01018", dhan: { securityId: "2885", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "TCS.NS", displayName: "Tata Consultancy Services Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
+    providerSymbol: "TCS.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:TCS", upstox: "NSE_EQ|INE467B01029", dhan: { securityId: "11536", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "HDFCBANK.NS", displayName: "HDFC Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
+    providerSymbol: "HDFCBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:HDFCBANK", upstox: "NSE_EQ|INE040A01034", dhan: { securityId: "1333", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "INFY.NS", displayName: "Infosys Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "INFY", baseCurrency: "INFY", quoteCurrency: "INR",
+    providerSymbol: "INFY.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:INFY", upstox: "NSE_EQ|INE009A01021", dhan: { securityId: "1594", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "ICICIBANK.NS", displayName: "ICICI Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "ICICIBANK", baseCurrency: "ICICIBANK", quoteCurrency: "INR",
+    providerSymbol: "ICICIBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:ICICIBANK", upstox: "NSE_EQ|INE090A01021", dhan: { securityId: "4963", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "SBIN.NS", displayName: "State Bank of India", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "SBIN", baseCurrency: "SBIN", quoteCurrency: "INR",
+    providerSymbol: "SBIN.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:SBIN", upstox: "NSE_EQ|INE062A01020", dhan: { securityId: "3045", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "BHARTIARTL.NS", displayName: "Bharti Airtel Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "BHARTIARTL", baseCurrency: "BHARTIARTL", quoteCurrency: "INR",
+    providerSymbol: "BHARTIARTL.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:BHARTIARTL", upstox: "NSE_EQ|INE397D01024", dhan: { securityId: "10604", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "ITC.NS", displayName: "ITC Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "ITC", baseCurrency: "ITC", quoteCurrency: "INR",
+    providerSymbol: "ITC.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:ITC", upstox: "NSE_EQ|INE154A01025", dhan: { securityId: "1660", exchangeSegment: "NSE_EQ" } },
+  },
+  {
+    symbol: "LT.NS", displayName: "Larsen & Toubro Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "LT", baseCurrency: "LT", quoteCurrency: "INR",
+    providerSymbol: "LT.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:LT", upstox: "NSE_EQ|INE018A01030" },
+  },
+  {
+    symbol: "KOTAKBANK.NS", displayName: "Kotak Mahindra Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "EQUITY", tradingsymbol: "KOTAKBANK", baseCurrency: "KOTAKBANK", quoteCurrency: "INR",
+    providerSymbol: "KOTAKBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "NSE:KOTAKBANK", upstox: "NSE_EQ|INE237A01028" },
+  },
+
+  // Liquid BSE Equities (INR cash segment)
+  {
+    symbol: "RELIANCE.BO", displayName: "Reliance Industries Ltd (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
+    exchange: "BSE", segment: "EQUITY", tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
+    providerSymbol: "RELIANCE.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "BSE:RELIANCE", upstox: "BSE_EQ|INE002A01018" },
+  },
+  {
+    symbol: "TCS.BO", displayName: "Tata Consultancy Services (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
+    exchange: "BSE", segment: "EQUITY", tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
+    providerSymbol: "TCS.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "BSE:TCS", upstox: "BSE_EQ|INE467B01029" },
+  },
+  {
+    symbol: "HDFCBANK.BO", displayName: "HDFC Bank Ltd (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
+    exchange: "BSE", segment: "EQUITY", tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
+    providerSymbol: "HDFCBANK.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
+    brokerSymbols: { kite: "BSE:HDFCBANK", upstox: "BSE_EQ|INE040A01034" },
+  },
+
+  // Indian ETFs (liquid cash-tradable index & gold ETFs)
+  {
+    symbol: "NIFTYBEES.NS", displayName: "Nippon India ETF Nifty 50 BeES", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "ETF", tradingsymbol: "NIFTYBEES", baseCurrency: "NIFTYBEES", quoteCurrency: "INR",
+    providerSymbol: "NIFTYBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
+    brokerSymbols: { kite: "NSE:NIFTYBEES", upstox: "NSE_EQ|INF204KB14I2" },
+  },
+  {
+    symbol: "BANKBEES.NS", displayName: "Nippon India ETF Bank BeES", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "ETF", tradingsymbol: "BANKBEES", baseCurrency: "BANKBEES", quoteCurrency: "INR",
+    providerSymbol: "BANKBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
+    brokerSymbols: { kite: "NSE:BANKBEES", upstox: "NSE_EQ|INF204KB15I9" },
+  },
+  {
+    symbol: "JUNIORBEES.NS", displayName: "Nippon India ETF Nifty Next 50 BeES", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "ETF", tradingsymbol: "JUNIORBEES", baseCurrency: "JUNIORBEES", quoteCurrency: "INR",
+    providerSymbol: "JUNIORBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
+    brokerSymbols: { kite: "NSE:JUNIORBEES", upstox: "NSE_EQ|INF204KB16I7" },
+  },
+  {
+    symbol: "GOLDBEES.NS", displayName: "Nippon India ETF Gold BeES", marketClass: "NSE_BSE", venue: "NSE India",
+    exchange: "NSE", segment: "ETF", tradingsymbol: "GOLDBEES", baseCurrency: "GOLDBEES", quoteCurrency: "INR",
+    providerSymbol: "GOLDBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
+    brokerSymbols: { kite: "NSE:GOLDBEES", upstox: "NSE_EQ|INF204KB17I5" },
+  },
+
   // International Equities
   {
-    symbol: "AAPL",
-    displayName: "Apple Inc.",
-    marketClass: "INTL_EQUITIES",
-    venue: "NASDAQ",
-    baseCurrency: "AAPL",
-    quoteCurrency: "USD",
-    providerSymbol: "AAPL",
-    minQty: 1,
-    tickSize: 0.01,
+    symbol: "AAPL", displayName: "Apple Inc.", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "EQUITY", baseCurrency: "AAPL", quoteCurrency: "USD", providerSymbol: "AAPL",
+    minQty: 1, tickSize: 0.01, tradable: true,
   },
   {
-    symbol: "MSFT",
-    displayName: "Microsoft Corporation",
-    marketClass: "INTL_EQUITIES",
-    venue: "NASDAQ",
-    baseCurrency: "MSFT",
-    quoteCurrency: "USD",
-    providerSymbol: "MSFT",
-    minQty: 1,
-    tickSize: 0.01,
+    symbol: "MSFT", displayName: "Microsoft Corporation", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "EQUITY", baseCurrency: "MSFT", quoteCurrency: "USD", providerSymbol: "MSFT",
+    minQty: 1, tickSize: 0.01, tradable: true,
   },
   {
-    symbol: "SPY",
-    displayName: "SPDR S&P 500 ETF",
-    marketClass: "INTL_EQUITIES",
-    venue: "NYSE Arca",
-    baseCurrency: "SPY",
-    quoteCurrency: "USD",
-    providerSymbol: "SPY",
-    minQty: 1,
-    tickSize: 0.01,
+    symbol: "SPY", displayName: "SPDR S&P 500 ETF", marketClass: "INTL_EQUITIES", venue: "NYSE Arca",
+    exchange: "NYSE_ARCA", segment: "ETF", baseCurrency: "SPY", quoteCurrency: "USD", providerSymbol: "SPY",
+    minQty: 1, tickSize: 0.01, tradable: true,
   },
+
   // Forex
   {
-    symbol: "EUR/USD",
-    displayName: "Euro / US Dollar",
-    marketClass: "FOREX",
-    venue: "Spot FX Reference",
-    baseCurrency: "EUR",
-    quoteCurrency: "USD",
-    providerSymbol: "EURUSD=X",
-    minQty: 100,
-    tickSize: 0.0001,
+    symbol: "EUR/USD", displayName: "Euro / US Dollar", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", baseCurrency: "EUR", quoteCurrency: "USD", providerSymbol: "EURUSD=X",
+    minQty: 100, tickSize: 0.0001, tradable: true,
   },
   {
-    symbol: "USD/INR",
-    displayName: "US Dollar / Indian Rupee",
-    marketClass: "FOREX",
-    venue: "Spot FX Reference",
-    baseCurrency: "USD",
-    quoteCurrency: "INR",
-    providerSymbol: "USDINR=X",
-    minQty: 100,
-    tickSize: 0.001,
+    symbol: "USD/INR", displayName: "US Dollar / Indian Rupee", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", baseCurrency: "USD", quoteCurrency: "INR", providerSymbol: "USDINR=X",
+    minQty: 100, tickSize: 0.001, tradable: true,
   },
 ];
 
@@ -179,8 +254,30 @@ const SIMULATED_SEED_PRICE: Record<string, number> = {
   "SOL/USDT": 148,
   "XRP/USDT": 2.32,
   NIFTY50: 23450,
+  BANKNIFTY: 50120,
+  NIFTYNEXT50: 66800,
+  SENSEX: 77400,
+  NIFTYIT: 39250,
+  NIFTYPHARMA: 21480,
+  NIFTYAUTO: 23100,
+  NIFTYFMCG: 56200,
   "RELIANCE.NS": 1285,
   "TCS.NS": 3560,
+  "HDFCBANK.NS": 1720,
+  "INFY.NS": 1615,
+  "ICICIBANK.NS": 1265,
+  "SBIN.NS": 785,
+  "BHARTIARTL.NS": 1640,
+  "ITC.NS": 438,
+  "LT.NS": 3490,
+  "KOTAKBANK.NS": 1890,
+  "RELIANCE.BO": 1284.5,
+  "TCS.BO": 3558.5,
+  "HDFCBANK.BO": 1719.5,
+  "NIFTYBEES.NS": 268.4,
+  "BANKBEES.NS": 518.2,
+  "JUNIORBEES.NS": 684.5,
+  "GOLDBEES.NS": 64.25,
   AAPL: 221,
   MSFT: 408,
   SPY: 572,
@@ -534,6 +631,142 @@ export class OmniDataEngine extends BaseOmniverseEngine {
   private rateLimitedCount = 0;
   private lastProviderStatus: Record<string, string> = {};
   private requestTimestamps: number[] = [];
+  private brokerQuoteHook: ((instrument: Instrument) => Promise<VerifiedQuote | null>) | null = null;
+
+  setBrokerQuoteHook(hook: (instrument: Instrument) => Promise<VerifiedQuote | null>) {
+    this.brokerQuoteHook = hook;
+  }
+
+  /**
+   * Fetch a verified quote with explicit provider, exchange, timestamp, dataAgeMs,
+   * provenance (LIVE/DELAYED/HISTORICAL/CACHED/SIMULATED/UNAVAILABLE), and IST market status.
+   * Connected broker feeds take priority for NSE/BSE instruments; never fabricates LIVE data.
+   */
+  async getVerifiedQuote(
+    symbol: string,
+    options?: { mode?: "auto" | "live" | "simulated"; maxAgeMs?: number },
+  ): Promise<VerifiedQuote> {
+    const fetchedAt = Date.now();
+    const maxAgeMs = options?.maxAgeMs ?? 180_000;
+    const mode = options?.mode ?? "auto";
+    const instrument = this.getInstrument(symbol);
+
+    if (!instrument) {
+      return {
+        provider: "none",
+        symbol,
+        exchange: "UNKNOWN",
+        currency: "USD",
+        price: 0,
+        timestamp: null,
+        dataAgeMs: null,
+        isStale: true,
+        provenance: "UNAVAILABLE",
+        marketStatus: "UNKNOWN",
+        fetchedAt,
+        disclaimer: "Unsupported instrument symbol.",
+        error: `Unsupported symbol: ${symbol}`,
+      };
+    }
+
+    const exchange = instrument.exchange ?? instrument.venue;
+    const currency = instrument.quoteCurrency;
+    const marketStatus: MarketSessionState =
+      instrument.marketClass === "NSE_BSE"
+        ? getIndianMarketSession(instrument.exchange === "BSE" ? "BSE" : "NSE", fetchedAt).session
+        : instrument.marketClass === "CRYPTO"
+        ? "OPEN"
+        : "UNKNOWN";
+
+    if (mode === "simulated") {
+      const px = this.getSimulatedReferencePrice(instrument.symbol);
+      return {
+        provider: "deterministic-sim",
+        symbol: instrument.symbol,
+        exchange,
+        currency,
+        price: px,
+        timestamp: fetchedAt,
+        dataAgeMs: 0,
+        isStale: false,
+        provenance: "SIMULATED",
+        marketStatus,
+        fetchedAt,
+        disclaimer: "SIMULATED deterministic offline seed price for testing only. NOT live market data.",
+      };
+    }
+
+    // 1. Prefer connected read-only Indian broker adapter when available
+    if (instrument.marketClass === "NSE_BSE" && this.brokerQuoteHook) {
+      try {
+        const brokerQuote = await this.brokerQuoteHook(instrument);
+        if (brokerQuote && Number.isFinite(brokerQuote.price) && brokerQuote.price > 0) {
+          this.lastProviderStatus[brokerQuote.provider] = "OK";
+          return brokerQuote;
+        }
+      } catch (err) {
+        this.recordError("BROKER_QUOTE_FAILED", err, false);
+      }
+    }
+
+    // 2. Fallback to public market-data candle series (Binance LIVE crypto / Yahoo DELAYED equities/FX)
+    const tf: Timeframe = instrument.marketClass === "NSE_BSE" ? "5m" : instrument.marketClass === "CRYPTO" ? "5m" : "1d";
+    const series = await this.getMarketSeries({ symbol: instrument.symbol, timeframe: tf, limit: 30, mode: mode === "live" ? "live" : "auto" });
+    const latest = series.candles[series.candles.length - 1];
+    if (!latest || series.provenance === "UNAVAILABLE") {
+      return {
+        provider: series.source || "none",
+        symbol: instrument.symbol,
+        exchange,
+        currency,
+        price: 0,
+        timestamp: null,
+        dataAgeMs: null,
+        isStale: true,
+        provenance: "UNAVAILABLE",
+        marketStatus,
+        fetchedAt,
+        disclaimer: "No verified live or delayed quote available. Connect a supported broker or use explicit SIMULATED mode.",
+        error: series.error || "Upstream feed unreachable.",
+      };
+    }
+
+    const dataAgeMs = Math.max(0, fetchedAt - latest.timestamp);
+    const isStale = dataAgeMs > maxAgeMs;
+    const isIndianClosed = instrument.marketClass === "NSE_BSE" && marketStatus === "CLOSED";
+    const provenance: DataProvenance =
+      series.provenance === "CACHED"
+        ? "CACHED"
+        : isIndianClosed && series.provenance !== "SIMULATED"
+        ? "HISTORICAL"
+        : series.provenance;
+
+    return {
+      provider: series.source,
+      symbol: instrument.symbol,
+      exchange,
+      currency,
+      price: latest.close,
+      open: latest.open,
+      high: latest.high,
+      low: latest.low,
+      volume: latest.volume,
+      timestamp: latest.timestamp,
+      dataAgeMs,
+      isStale,
+      provenance,
+      marketStatus,
+      fetchedAt,
+      disclaimer:
+        provenance === "LIVE"
+          ? "Read-only public market quote. PAPER_TRADING_ONLY enforced."
+          : provenance === "DELAYED"
+          ? "Delayed public market data (NOT real-time exchange feed). Connect a broker API for live quotes."
+          : provenance === "HISTORICAL"
+          ? "Market is currently closed; showing last traded historical session price."
+          : "Served from cache; verify freshness before order execution.",
+    };
+  }
 
   private pruneCache(now: number) {
     for (const [key, entry] of this.cache.entries()) {

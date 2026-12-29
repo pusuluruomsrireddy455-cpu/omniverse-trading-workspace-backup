@@ -533,7 +533,9 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omni-http-e2e-"));
     const stateFile = path.join(tmpDir, "state.json");
     const prevEnv = process.env.OMNIVERSE_STATE_PATH;
+    const prevAllowTestRef = process.env.ALLOW_TEST_REFERENCE_PRICE;
     process.env.OMNIVERSE_STATE_PATH = stateFile;
+    delete process.env.ALLOW_TEST_REFERENCE_PRICE;
     const ephemSecret = `test-${crypto.randomBytes(18).toString("base64url")}`;
     const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: ephemSecret });
     const authHeader = { authorization: `Bearer ${ephemSecret}`, "content-type": "application/json" };
@@ -547,10 +549,13 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
       const app = Fastify({ logger: false });
       registerOmniverseRoutes(app, adminAuth);
 
-      // Unauthenticated & invalid credentials -> 401
+      // Unauthenticated & invalid credentials -> 401 (both mutations AND private reads)
       expect(
         (await app.inject({ method: "POST", url: "/api/omniverse/orders", payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05 } })).statusCode,
       ).toBe(401);
+      for (const privUrl of ["/api/omniverse/portfolio", "/api/omniverse/risk", "/api/omniverse/performance", "/api/omniverse/export?format=csv", "/api/omniverse/events"]) {
+        expect((await app.inject({ method: "GET", url: privUrl })).statusCode).toBe(401);
+      }
       expect(
         (
           await app.inject({
@@ -562,25 +567,29 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
         ).statusCode,
       ).toBe(401);
 
-      // Strict input validation & PAPER_TRADING_ONLY -> 400
+      // Strict input validation, client referencePrice blocking & PAPER_TRADING_ONLY -> 400
       for (const [body, expectedCode] of [
         [{ symbol: "BTC/USDT", side: "SHORT", type: "MARKET", quantity: 0.05 }, "INVALID_SIDE"],
         [{ symbol: "BTC/USDT", side: "BUY", type: "STOP", quantity: 0.05 }, "INVALID_TYPE"],
         [{ symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: -1 }, "INVALID_QUANTITY"],
         [{ symbol: "BTC/USDT", side: "BUY", type: "LIMIT", quantity: 0.05 }, "INVALID_LIMIT_PRICE"],
         [{ symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05, mode: "LIVE" }, "PAPER_TRADING_ONLY"],
+        [{ symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.05, referencePrice: 80000 }, "CLIENT_REFERENCE_PRICE_BLOCKED"],
       ] as const) {
         const res = await app.inject({ method: "POST", url: "/api/omniverse/orders", headers: authHeader, payload: body });
         expect(res.statusCode).toBe(400);
         expect(res.json().code).toBe(expectedCode);
       }
 
+      // Explicitly opt into isolated simulated reference prices for deterministic offline test
+      process.env.ALLOW_TEST_REFERENCE_PRICE = "true";
+
       // Approved BUY -> OMNI GUARD -> Fill -> Persist
       const rBuy = await app.inject({
         method: "POST",
         url: "/api/omniverse/orders",
         headers: authHeader,
-        payload: { symbol: "ETH/USDT", side: "BUY", type: "MARKET", quantity: 2, referencePrice: 2000, strategyId: "EMA_CROSSOVER" },
+        payload: { symbol: "ETH/USDT", side: "BUY", type: "MARKET", quantity: 2, referencePrice: 2000, dataMode: "simulated", strategyId: "EMA_CROSSOVER" },
       });
       expect(rBuy.statusCode).toBe(200);
       expect(rBuy.json().order.status).toBe("FILLED");
@@ -591,7 +600,7 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
         method: "POST",
         url: "/api/omniverse/orders",
         headers: authHeader,
-        payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.5, referencePrice: 80000 },
+        payload: { symbol: "BTC/USDT", side: "BUY", type: "MARKET", quantity: 0.5, referencePrice: 80000, dataMode: "simulated" },
       });
       expect(rRej.statusCode).toBe(400);
       expect(rRej.json().code).toBe("ORDER_NOTIONAL_LIMIT");
@@ -601,21 +610,23 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
         method: "POST",
         url: "/api/omniverse/orders",
         headers: authHeader,
-        payload: { symbol: "ETH/USDT", side: "SELL", type: "MARKET", quantity: 2, referencePrice: 2100, strategyId: "EMA_CROSSOVER" },
+        payload: { symbol: "ETH/USDT", side: "SELL", type: "MARKET", quantity: 2, referencePrice: 2100, dataMode: "simulated", strategyId: "EMA_CROSSOVER" },
       });
       expect(rSell.statusCode).toBe(200);
       expect(rSell.json().order.status).toBe("FILLED");
 
-      // Reconcile performance, verify audit hash chain, export CSV
-      const rPerf = await app.inject({ method: "GET", url: "/api/omniverse/performance" });
+      // Reconcile performance, verify audit hash chain, export CSV (authenticated)
+      const rPerf = await app.inject({ method: "GET", url: "/api/omniverse/performance", headers: authHeader });
+      expect(rPerf.statusCode).toBe(200);
       expect(rPerf.json().reconciliation.reconciled).toBe(true);
       expect(rPerf.json().summary.closedRoundTrips).toBe(1);
 
-      const rRisk = await app.inject({ method: "GET", url: "/api/omniverse/risk" });
+      const rRisk = await app.inject({ method: "GET", url: "/api/omniverse/risk", headers: authHeader });
+      expect(rRisk.statusCode).toBe(200);
       expect(rRisk.json().auditChain.intact).toBe(true);
       expect(rRisk.json().auditChain.checkedEntries).toBeGreaterThanOrEqual(3);
 
-      const rCsv = await app.inject({ method: "GET", url: "/api/omniverse/export?format=csv" });
+      const rCsv = await app.inject({ method: "GET", url: "/api/omniverse/export?format=csv", headers: authHeader });
       expect(rCsv.statusCode).toBe(200);
       expect(rCsv.body.split("\n").length).toBe(3);
 
@@ -631,7 +642,7 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
         method: "POST",
         url: "/api/omniverse/orders",
         headers: authHeader,
-        payload: { symbol: "AAPL", side: "BUY", type: "MARKET", quantity: 1, referencePrice: 220 },
+        payload: { symbol: "AAPL", side: "BUY", type: "MARKET", quantity: 1, referencePrice: 220, dataMode: "simulated" },
       });
       expect(rBlocked.statusCode).toBe(400);
       expect(rBlocked.json().code).toBe("KILL_SWITCH_ACTIVE");
@@ -644,6 +655,8 @@ describe("OMNIVERSE TRADING — Eight Core Intelligence Engines", () => {
     } finally {
       if (prevEnv === undefined) delete process.env.OMNIVERSE_STATE_PATH;
       else process.env.OMNIVERSE_STATE_PATH = prevEnv;
+      if (prevAllowTestRef === undefined) delete process.env.ALLOW_TEST_REFERENCE_PRICE;
+      else process.env.ALLOW_TEST_REFERENCE_PRICE = prevAllowTestRef;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

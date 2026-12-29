@@ -46,12 +46,6 @@
     },
     {
       "path": "packages/types"
-    },
-    {
-      "path": "pro/frontend"
-    },
-    {
-      "path": "pro/processor"
     }
   ]
 }

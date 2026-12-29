@@ -18,15 +18,17 @@ export type EngineId =
 
 export type EngineHealthStatus = "HEALTHY" | "DEGRADED" | "OFFLINE" | "SIMULATED";
 
-export type DataProvenance = "LIVE" | "DELAYED" | "CACHED" | "SIMULATED" | "UNAVAILABLE";
+export type DataProvenance = "LIVE" | "DELAYED" | "HISTORICAL" | "CACHED" | "SIMULATED" | "UNAVAILABLE";
 
 export type MarketClass = "CRYPTO" | "NSE_BSE" | "INTL_EQUITIES" | "FOREX";
+
+export type MarketSessionState = "PRE_OPEN" | "OPEN" | "POST_CLOSE" | "CLOSED" | "UNKNOWN";
 
 export type Timeframe = "5m" | "15m" | "1h" | "4h" | "1d";
 
 export type OrderSide = "BUY" | "SELL";
 export type OrderType = "MARKET" | "LIMIT";
-export type OrderStatus = "OPEN" | "FILLED" | "CANCELLED" | "REJECTED";
+export type OrderStatus = "OPEN" | "PARTIALLY_FILLED" | "FILLED" | "CANCELLED" | "REJECTED";
 
 export interface Candle {
   timestamp: number; // Unix ms UTC
@@ -42,11 +44,43 @@ export interface Instrument {
   displayName: string;
   marketClass: MarketClass;
   venue: string;
+  exchange?: "NSE" | "BSE" | "CRYPTO" | "NASDAQ" | "NYSE_ARCA" | "FX";
+  segment?: "INDEX" | "EQUITY" | "ETF" | "SPOT" | "FOREX";
+  tradingsymbol?: string;
   baseCurrency: string;
   quoteCurrency: string;
   providerSymbol: string;
   minQty: number;
+  qtyStep?: number;
+  lotSize?: number;
   tickSize: number;
+  tradable?: boolean; // false for cash-non-tradable benchmark indices (e.g. NIFTY50)
+  brokerSymbols?: {
+    kite?: string;
+    upstox?: string;
+    dhan?: { securityId: string; exchangeSegment: string };
+  };
+}
+
+export interface VerifiedQuote {
+  provider: string;
+  symbol: string;
+  exchange: string;
+  currency: string;
+  price: number;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  previousClose?: number | null;
+  volume?: number | null;
+  timestamp: number | null; // Unix ms UTC of quote/bar
+  dataAgeMs: number | null;
+  isStale: boolean;
+  provenance: DataProvenance;
+  marketStatus: MarketSessionState;
+  fetchedAt: number;
+  disclaimer: string;
+  error?: string;
 }
 
 export interface DataQualityReport {
@@ -63,6 +97,8 @@ export interface DataQualityReport {
 export interface MarketSeriesResult {
   symbol: string;
   marketClass: MarketClass;
+  exchange?: string;
+  currency?: string;
   timeframe: Timeframe;
   source: string;
   provenance: DataProvenance;
@@ -70,7 +106,8 @@ export interface MarketSeriesResult {
   quality: DataQualityReport;
   fetchedAt: number;
   lastCandleTimestamp?: number | null;
-  marketStatus?: "OPEN" | "CLOSED" | "UNKNOWN";
+  dataAgeMs?: number | null;
+  marketStatus?: MarketSessionState;
   disclaimer: string;
   error?: string;
 }
@@ -367,6 +404,8 @@ export interface RiskLimits {
   maxDrawdownPct: number;
   duplicateWindowMs: number;
   allowedMarketClasses: MarketClass[];
+  allowedSymbols?: string[]; // Optional explicit instrument allowlist (empty/omitted = all in allowedMarketClasses)
+  maxQuoteAgeMs?: number; // Optional max quote age for LIVE execution checks
 }
 
 export interface RiskKillSwitchState {
@@ -402,6 +441,9 @@ export interface RiskValidationRequest {
   currentPositionNotional: number;
   totalOpenNotional: number;
   strategyId?: string;
+  priceProvenance?: DataProvenance;
+  priceTimestamp?: number | null;
+  allowStaleForTesting?: boolean;
 }
 
 export interface RiskValidationResult {
@@ -519,6 +561,9 @@ export interface PersistedOmniverseState {
   researchNotes: ResearchNote[];
   journal: JournalEntry[];
   backtestHistory: BacktestResult[];
+  indiaPortfolios?: Record<string, unknown>;
+  indiaWatchlist?: string[];
+  boardroom?: unknown;
 }
 
 export type ValidationStatus =

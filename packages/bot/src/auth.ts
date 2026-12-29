@@ -130,11 +130,92 @@ export class AuthRateLimiter {
   }
 }
 
+export const SESSION_COOKIE_NAME = "omniverse_session";
+export const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours absolute expiration
+const MAX_ACTIVE_SESSIONS = 100;
+
+export interface AdminSessionRecord {
+  id: string;
+  createdAt: number;
+  expiresAt: number;
+  lastSeenAt: number;
+  clientKey: string;
+}
+
+export interface AdminLoginResult {
+  ok: boolean;
+  sessionId?: string;
+  expiresAt?: number;
+  code?: "ADMIN_AUTH_DISABLED" | "RATE_LIMITED" | "INVALID_PASSWORD";
+  error?: string;
+}
+
 export type AdminAuthenticator = {
   enabled: boolean;
   reason?: string;
   verify: (authorizationHeader: string | undefined, clientKey?: string) => boolean;
+  loginWithPassword: (password: string, clientKey?: string) => AdminLoginResult;
+  verifySession: (sessionId: string | undefined) => { valid: boolean; expiresAt?: number };
+  revokeSession: (sessionId: string | undefined) => boolean;
+  verifyRequest: (
+    headers: { authorization?: string | string[]; cookie?: string | string[] },
+    clientKey?: string,
+  ) => { authenticated: boolean; via: "COOKIE" | "BEARER" | "NONE"; expiresAt?: number };
+  activeSessionCount: () => number;
 };
+
+/**
+ * Parse a specific cookie value from a raw HTTP Cookie header safely.
+ */
+export function parseCookieValue(cookieHeader: string | string[] | undefined, name: string): string | undefined {
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join("; ") : cookieHeader;
+  if (!raw || typeof raw !== "string") return undefined;
+  const parts = raw.split(";");
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      const value = part.slice(eq + 1).trim();
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Build Set-Cookie header for an HttpOnly, SameSite=Strict admin session cookie.
+ * Adds Secure attribute automatically over HTTPS or when FORCE_SECURE_COOKIE=true.
+ */
+export function buildSessionCookieHeader(sessionId: string, expiresAtMs: number, isSecure: boolean): string {
+  const maxAge = Math.max(1, Math.floor((expiresAtMs - Date.now()) / 1000));
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}`,
+    "Path=/",
+    `Max-Age=${maxAge}`,
+    "HttpOnly",
+    "SameSite=Strict",
+  ];
+  if (isSecure) attrs.push("Secure");
+  return attrs.join("; ");
+}
+
+export function buildClearSessionCookieHeader(isSecure: boolean): string {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Path=/",
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "HttpOnly",
+    "SameSite=Strict",
+  ];
+  if (isSecure) attrs.push("Secure");
+  return attrs.join("; ");
+}
 
 /**
  * Build a fail-closed admin authenticator from ADMIN_PASSWORD only.
@@ -144,6 +225,7 @@ export type AdminAuthenticator = {
  */
 export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
   const rateLimiter = new AuthRateLimiter();
+  const sessions = new Map<string, AdminSessionRecord>();
   const configuredPlaintext = env.ADMIN_PASSWORD?.trim();
 
   let passwordHash: string | null = null;
@@ -161,35 +243,127 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
     }
   }
 
+  const pruneSessions = (now = Date.now()) => {
+    for (const [id, rec] of sessions.entries()) {
+      if (now >= rec.expiresAt) {
+        sessions.delete(id);
+      }
+    }
+    while (sessions.size >= MAX_ACTIVE_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined) break;
+      sessions.delete(oldest);
+    }
+  };
+
   if (!passwordHash) {
     return {
       enabled: false,
       reason,
       verify: () => false,
+      loginWithPassword: () => ({
+        ok: false,
+        code: "ADMIN_AUTH_DISABLED",
+        error: reason || "Administrator authorization is disabled (ADMIN_PASSWORD not configured or weak).",
+      }),
+      verifySession: () => ({ valid: false }),
+      revokeSession: () => false,
+      verifyRequest: () => ({ authenticated: false, via: "NONE" }),
+      activeSessionCount: () => 0,
     };
   }
 
+  const verifyBearer = (authorizationHeader: string | undefined, clientKey = "unknown"): boolean => {
+    if (!authorizationHeader || typeof authorizationHeader !== "string") {
+      return false;
+    }
+    if (rateLimiter.isBlocked(clientKey)) {
+      return false;
+    }
+
+    const candidate = authorizationHeader.startsWith("Bearer ")
+      ? authorizationHeader.slice("Bearer ".length)
+      : authorizationHeader;
+
+    const valid = candidate.length > 0 && verifyPasswordHash(candidate, passwordHash);
+    if (valid) {
+      rateLimiter.reset(clientKey);
+    } else {
+      rateLimiter.recordFailure(clientKey);
+    }
+    return valid;
+  };
+
+  const verifySession = (sessionId: string | undefined): { valid: boolean; expiresAt?: number } => {
+    if (!sessionId || typeof sessionId !== "string" || sessionId.length < 16) {
+      return { valid: false };
+    }
+    const rec = sessions.get(sessionId);
+    if (!rec) return { valid: false };
+    const now = Date.now();
+    if (now >= rec.expiresAt) {
+      sessions.delete(sessionId);
+      return { valid: false };
+    }
+    rec.lastSeenAt = now;
+    return { valid: true, expiresAt: rec.expiresAt };
+  };
+
   return {
     enabled: true,
-    verify: (authorizationHeader: string | undefined, clientKey = "unknown"): boolean => {
-      if (!authorizationHeader || typeof authorizationHeader !== "string") {
-        return false;
-      }
+    verify: verifyBearer,
+    loginWithPassword: (password: string, clientKey = "unknown"): AdminLoginResult => {
       if (rateLimiter.isBlocked(clientKey)) {
-        return false;
+        return {
+          ok: false,
+          code: "RATE_LIMITED",
+          error: "Too many failed authorization attempts. Please wait 15 minutes before trying again.",
+        };
       }
-
-      const candidate = authorizationHeader.startsWith("Bearer ")
-        ? authorizationHeader.slice("Bearer ".length)
-        : authorizationHeader;
-
-      const valid = candidate.length > 0 && verifyPasswordHash(candidate, passwordHash);
-      if (valid) {
-        rateLimiter.reset(clientKey);
-      } else {
+      if (!password || typeof password !== "string" || !verifyPasswordHash(password, passwordHash)) {
         rateLimiter.recordFailure(clientKey);
+        return {
+          ok: false,
+          code: "INVALID_PASSWORD",
+          error: "Incorrect authorization password.",
+        };
       }
-      return valid;
+      rateLimiter.reset(clientKey);
+      const now = Date.now();
+      pruneSessions(now);
+      const sessionId = crypto.randomBytes(32).toString("base64url");
+      const expiresAt = now + SESSION_TTL_MS;
+      sessions.set(sessionId, {
+        id: sessionId,
+        createdAt: now,
+        expiresAt,
+        lastSeenAt: now,
+        clientKey,
+      });
+      return { ok: true, sessionId, expiresAt };
+    },
+    verifySession,
+    revokeSession: (sessionId: string | undefined): boolean => {
+      if (!sessionId || typeof sessionId !== "string") return false;
+      return sessions.delete(sessionId);
+    },
+    verifyRequest: (headers, clientKey = "unknown") => {
+      const cookieSid = parseCookieValue(headers.cookie, SESSION_COOKIE_NAME);
+      if (cookieSid) {
+        const s = verifySession(cookieSid);
+        if (s.valid) {
+          return { authenticated: true, via: "COOKIE", expiresAt: s.expiresAt };
+        }
+      }
+      const authHeader = Array.isArray(headers.authorization) ? headers.authorization[0] : headers.authorization;
+      if (authHeader && verifyBearer(authHeader, clientKey)) {
+        return { authenticated: true, via: "BEARER" };
+      }
+      return { authenticated: false, via: "NONE" };
+    },
+    activeSessionCount: () => {
+      pruneSessions();
+      return sessions.size;
     },
   };
 }

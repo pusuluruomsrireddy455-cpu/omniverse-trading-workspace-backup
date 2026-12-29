@@ -17,8 +17,78 @@
     />
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body data-view="overview">
-    <div class="ref-shell" id="app-shell">
+  <body data-view="overview" data-gate="intro">
+    <!-- SCREEN 1 — OFFICIAL BRAND INTRODUCTION (EXACT 25-SECOND SEQUENCE) -->
+    <section id="startup-intro-screen" class="gate-screen intro-screen" role="dialog" aria-modal="true" aria-label="OMNIVERSE TRADING Brand Introduction">
+      <div class="intro-grid-bg" aria-hidden="true"></div>
+      <div class="intro-content">
+        <div class="intro-logo-frame">
+          <img
+            src="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
+            alt="OMNIVERSE TRADING Official Logo"
+            class="intro-logo-img"
+            referrerpolicy="no-referrer"
+          />
+        </div>
+        <div class="intro-brand-tag">INSTITUTIONAL QUANTITATIVE &amp; INDIAN PAPER-TRADING PLATFORM</div>
+        <div class="intro-countdown-wrap" aria-live="polite">
+          <svg class="intro-ring" viewBox="0 0 120 120" width="112" height="112" aria-hidden="true">
+            <circle class="intro-ring-track" cx="60" cy="60" r="52"></circle>
+            <circle id="intro-ring-progress" class="intro-ring-progress" cx="60" cy="60" r="52"></circle>
+          </svg>
+          <div class="intro-countdown-num">
+            <span id="intro-seconds-left">25</span>
+            <small>SEC</small>
+          </div>
+        </div>
+        <div class="intro-progress-bar"><span id="intro-progress-fill"></span></div>
+        <div class="intro-status">INITIALIZING SECURE TERMINAL · PAPER_TRADING_ONLY=TRUE · INR PRIMARY</div>
+        <div class="intro-disclaimer">Virtual paper trading only. Zero real-money order routing. Automatic transition to Administrator Authorization.</div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2 — ADMINISTRATOR AUTHORIZATION (FAIL-CLOSED HTTPONLY SESSION) -->
+    <section id="auth-gate-screen" class="gate-screen auth-gate-screen" role="dialog" aria-modal="true" aria-labelledby="gate-auth-title" hidden>
+      <div class="intro-grid-bg" aria-hidden="true"></div>
+      <div class="auth-gate-card">
+        <div class="auth-gate-logo">
+          <img
+            src="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
+            alt="OMNIVERSE TRADING Official Logo"
+            class="auth-gate-logo-img"
+            referrerpolicy="no-referrer"
+          />
+        </div>
+        <h1 class="auth-gate-brand">OMNIVERSE TRADING</h1>
+        <h2 id="gate-auth-title" class="auth-gate-subtitle">ADMINISTRATOR AUTHORIZATION</h2>
+        <p class="auth-gate-prompt">Enter your authorization password</p>
+        <div id="gate-server-notice" class="notice-box warning" hidden></div>
+        <form id="gate-auth-form" class="stack-form" autocomplete="off">
+          <label class="field">
+            <span class="sr-only">Authorization Password</span>
+            <input
+              id="gate-password-input"
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              placeholder="Enter your authorization password"
+              required
+            />
+          </label>
+          <div id="gate-auth-error" class="form-error" role="alert" hidden></div>
+          <button id="gate-submit-btn" class="btn btn-primary auth-gate-submit" type="submit">
+            UNLOCK OMNIVERSE TERMINAL
+          </button>
+        </form>
+        <div class="auth-gate-foot">
+          <span>Server-verified HttpOnly session · scrypt + timingSafeEqual · Rate limited</span>
+          <span>Single-tenant beta · PAPER_TRADING_ONLY=TRUE</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3 — MAIN OMNIVERSE TRADING TERMINAL (HIDDEN UNTIL AUTHORIZED) -->
+    <div class="ref-shell" id="app-shell" hidden>
       <!-- 1. Slim Single-Row Reference Header -->
       <header class="ref-topbar">
         <div class="ref-brand">
@@ -42,13 +112,20 @@
 
         <nav class="ref-top-nav" id="nav-list" aria-label="Primary Navigation">
           <button class="nav-item active" data-view="overview" type="button">Command</button>
-          <button class="nav-item" data-view="terminal" type="button">Markets</button>
+          <button class="nav-item" data-view="india" type="button">India</button>
+          <button class="nav-item" data-view="terminal" type="button">Global</button>
+          <button class="nav-item" data-view="crypto" type="button">Crypto</button>
+          <button class="nav-item" data-view="brokers" type="button">Brokers</button>
+          <button class="nav-item" data-view="paper" type="button">Paper</button>
+          <button class="nav-item" data-view="portfolio" type="button">Portfolio</button>
           <button class="nav-item" data-view="strategies" type="button">Strategy</button>
           <button class="nav-item" data-view="backtest" type="button">Backtest</button>
-          <button class="nav-item" data-view="paper" type="button">Paper</button>
+          <button class="nav-item" data-view="research" type="button">Research</button>
           <button class="nav-item" data-view="risk" type="button">Risk</button>
           <button class="nav-item" data-view="engines" type="button">Engines</button>
           <button class="nav-item" data-view="performance" type="button">Perf</button>
+          <button class="nav-item" data-view="ops" type="button">Ops</button>
+          <button class="nav-item nav-item-boardroom" data-view="boardroom" type="button">Boardroom</button>
           <button class="nav-item" data-view="settings" type="button">Settings</button>
         </nav>
 
@@ -120,7 +197,7 @@
         <div class="dock-pane dock-output-pane">
           <div class="dock-head">
             <span>OUTPUT</span>
-            <span id="dock-paper-tag" class="cyan">PAPER EQUITY · USD</span>
+            <span id="dock-paper-tag" class="cyan">PAPER EQUITY · INR (VIRTUAL)</span>
           </div>
           <div class="dock-output" id="dock-output-box">
             <div class="dock-big-num" id="dock-equity-val">—</div>

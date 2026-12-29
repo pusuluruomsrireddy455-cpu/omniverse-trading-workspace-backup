@@ -91,6 +91,7 @@ export class PaperExchange extends CCXTExchange {
           }
 
           if (order.side === "buy" && order.price! >= ticker.ask!) {
+            await this.settleOrderFill(order, ticker.ask!);
             const filledOrder = await xprisma.paperOrder.update({
               where: { id: order.id },
               data: {
@@ -106,6 +107,7 @@ export class PaperExchange extends CCXTExchange {
 
             this.emitOrder(filledOrder);
           } else if (order.side === "sell" && order.price! <= ticker.bid!) {
+            await this.settleOrderFill(order, ticker.bid!);
             const filledOrder = await xprisma.paperOrder.update({
               where: { id: order.id },
               data: {
@@ -175,17 +177,77 @@ export class PaperExchange extends CCXTExchange {
     return [...new Set(this.openOrders.map((order) => order.symbol))];
   }
 
+  private splitSymbol(symbol: string): { base: string; quote: string } {
+    const [base, quote] = symbol.split("/");
+    if (!base || !quote) {
+      throw new Error(`PaperExchange: Invalid symbol format "${symbol}" (expected BASE/QUOTE).`);
+    }
+    return { base: base.toUpperCase(), quote: quote.toUpperCase() };
+  }
+
+  private async getReservedBalances(): Promise<Record<string, number>> {
+    const open = await xprisma.paperOrder.findMany({
+      where: {
+        type: "Limit" satisfies OrderType,
+        status: { in: ["open", "partially_filled"] satisfies OrderStatus[] },
+      },
+    });
+    const reserved: Record<string, number> = {};
+    for (const o of open) {
+      const { base, quote } = this.splitSymbol(o.symbol);
+      if (o.side === "buy") {
+        reserved[quote] = (reserved[quote] ?? 0) + o.quantity * (o.price ?? 0);
+      } else {
+        reserved[base] = (reserved[base] ?? 0) + o.quantity;
+      }
+    }
+    return reserved;
+  }
+
+  private async adjustAsset(currency: string, delta: number): Promise<void> {
+    const key = currency.toUpperCase();
+    const existing = await xprisma.paperAsset.findUnique({ where: { currency: key } });
+    const current = existing?.balance ?? 0;
+    const next = current + delta;
+    if (next < -1e-8) {
+      throw new Error(`PaperExchange: Insufficient ${key} balance (${current.toFixed(6)} available, ${Math.abs(delta).toFixed(6)} required).`);
+    }
+    await xprisma.paperAsset.upsert({
+      where: { currency: key },
+      update: { balance: Math.max(0, Number(next.toFixed(8))) },
+      create: { currency: key, balance: Math.max(0, Number(next.toFixed(8))) },
+    });
+  }
+
+  private async settleOrderFill(order: PaperOrder, fillPrice: number): Promise<void> {
+    const { base, quote } = this.splitSymbol(order.symbol);
+    const notional = order.quantity * fillPrice;
+    if (order.side === "buy") {
+      await this.adjustAsset(quote, -notional);
+      await this.adjustAsset(base, order.quantity);
+    } else {
+      await this.adjustAsset(base, -order.quantity);
+      await this.adjustAsset(quote, notional);
+    }
+  }
+
   /**
    * @override
    */
   async accountAssets(): Promise<IAccountAsset[]> {
-    const data = await xprisma.paperAsset.findMany();
+    const [data, reserved] = await Promise.all([
+      xprisma.paperAsset.findMany(),
+      this.getReservedBalances(),
+    ]);
 
-    return data.map((asset) => ({
-      currency: asset.currency,
-      balance: asset.balance,
-      availableBalance: asset.balance, // @todo available balance
-    }));
+    return data.map((asset) => {
+      const locked = reserved[asset.currency.toUpperCase()] ?? 0;
+      return {
+        currency: asset.currency,
+        balance: asset.balance,
+        availableBalance: Math.max(0, Number((asset.balance - locked).toFixed(8))),
+      };
+    });
   }
 
   /**
@@ -195,6 +257,8 @@ export class PaperExchange extends CCXTExchange {
     const order = await xprisma.paperOrder.findUniqueOrThrow({
       where: { id: Number(params.orderId) },
     });
+    const isFilled = order.status === "filled";
+    const execPrice = order.filledPrice ?? order.price ?? 0;
 
     return {
       ...order,
@@ -204,11 +268,9 @@ export class PaperExchange extends CCXTExchange {
       createdAt: order.createdAt.getTime(),
       lastTradeTimestamp: order.lastTradeTimestamp.getTime(),
       exchangeOrderId: `${order.id}`,
-
-      // @todo computed
-      quantityExecuted: 0,
-      volume: 0,
-      volumeExecuted: 0,
+      quantityExecuted: isFilled ? order.quantity : 0,
+      volume: Number((order.quantity * (order.price ?? 0)).toFixed(8)),
+      volumeExecuted: isFilled ? Number((order.quantity * execPrice).toFixed(8)) : 0,
     };
   }
 
@@ -229,6 +291,26 @@ export class PaperExchange extends CCXTExchange {
   async placeLimitOrder(params: IPlaceLimitOrderRequest): Promise<IPlaceLimitOrderResponse> {
     if ("clientOrderId" in params) {
       throw new Error("Fetch limit order by `clientOrderId` is not supported yet");
+    }
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0 || !Number.isFinite(params.price) || params.price <= 0) {
+      throw new Error("PaperExchange: Limit order quantity and price must be strictly positive.");
+    }
+
+    const { base, quote } = this.splitSymbol(params.symbol);
+    const reserved = await this.getReservedBalances();
+    if (params.side === "buy") {
+      const quoteAsset = await xprisma.paperAsset.findUnique({ where: { currency: quote } });
+      const available = (quoteAsset?.balance ?? 0) - (reserved[quote] ?? 0);
+      const required = params.quantity * params.price;
+      if (available + 1e-8 < required) {
+        throw new Error(`PaperExchange: Insufficient available ${quote} (${available.toFixed(6)} free, ${required.toFixed(6)} required).`);
+      }
+    } else {
+      const baseAsset = await xprisma.paperAsset.findUnique({ where: { currency: base } });
+      const available = (baseAsset?.balance ?? 0) - (reserved[base] ?? 0);
+      if (available + 1e-8 < params.quantity) {
+        throw new Error(`PaperExchange: Insufficient available ${base} (${available.toFixed(6)} free, ${params.quantity.toFixed(6)} required).`);
+      }
     }
 
     const order = await xprisma.paperOrder.create({
@@ -257,6 +339,15 @@ export class PaperExchange extends CCXTExchange {
    * @override
    */
   async placeMarketOrder(params: IPlaceMarketOrderRequest): Promise<IPlaceMarketOrderResponse> {
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+      throw new Error("PaperExchange: Market order quantity must be strictly positive.");
+    }
+    const ticker = await this.ccxt.fetchTicker(params.symbol);
+    const fillPrice = params.side === "buy" ? ticker.ask : ticker.bid;
+    if (!fillPrice || !Number.isFinite(fillPrice) || fillPrice <= 0) {
+      throw new Error(`PaperExchange: Market price unavailable for ${params.symbol}.`);
+    }
+
     const order = await xprisma.paperOrder.create({
       data: {
         type: "Market" satisfies OrderType,
@@ -266,12 +357,13 @@ export class PaperExchange extends CCXTExchange {
       },
     });
 
-    const ticker = await this.ccxt.fetchTicker(params.symbol);
+    await this.settleOrderFill(order, fillPrice);
+
     const filledOrder = await xprisma.paperOrder.update({
       where: { id: order.id },
       data: {
         status: "filled" satisfies OrderStatus,
-        filledPrice: params.side === "buy" ? ticker.ask : ticker.bid,
+        filledPrice: fillPrice,
         lastTradeTimestamp: new Date(),
       },
     });
@@ -292,7 +384,7 @@ export class PaperExchange extends CCXTExchange {
   /**
    * @override
    */
-  async placeStopOrder(params: IPlaceStopOrderRequest): Promise<IPlaceStopOrderResponse> {
+  async placeStopOrder(_params: IPlaceStopOrderRequest): Promise<IPlaceStopOrderResponse> {
     throw new Error("Stop order is not supported in Paper Trading");
   }
 
@@ -313,15 +405,13 @@ export class PaperExchange extends CCXTExchange {
       ...order,
       price: order.price!,
       side: order.side as OrderSide,
-      status: order.status as Extract<OrderSide, "open">, // @todo open | partially_filled
+      status: order.status as "open" | "partially_filled",
       createdAt: order.createdAt.getTime(),
       lastTradeTimestamp: order.lastTradeTimestamp.getTime(),
       exchangeOrderId: `${order.id}`,
       filledPrice: null,
-
-      // @todo computed
       quantityExecuted: 0,
-      volume: 0,
+      volume: Number((order.quantity * (order.price ?? 0)).toFixed(8)),
       volumeExecuted: 0,
     }));
   }
@@ -339,21 +429,23 @@ export class PaperExchange extends CCXTExchange {
       },
     });
 
-    return orders.map((order) => ({
-      ...order,
-      price: order.price!,
-      side: order.side as OrderSide,
-      status: order.status as Extract<OrderStatus, "filled" | "canceled">,
-      createdAt: order.createdAt.getTime(),
-      lastTradeTimestamp: order.lastTradeTimestamp.getTime(),
-      exchangeOrderId: `${order.id}`,
-      filledPrice: order.filledPrice!,
-
-      // @todo computed
-      quantityExecuted: 0,
-      volume: 0,
-      volumeExecuted: 0,
-    }));
+    return orders.map((order) => {
+      const isFilled = order.status === "filled";
+      const execPrice = order.filledPrice ?? order.price ?? 0;
+      return {
+        ...order,
+        price: order.price!,
+        side: order.side as OrderSide,
+        status: order.status as Extract<OrderStatus, "filled" | "canceled">,
+        createdAt: order.createdAt.getTime(),
+        lastTradeTimestamp: order.lastTradeTimestamp.getTime(),
+        exchangeOrderId: `${order.id}`,
+        filledPrice: order.filledPrice!,
+        quantityExecuted: isFilled ? order.quantity : 0,
+        volume: Number((order.quantity * (order.price ?? 0)).toFixed(8)),
+        volumeExecuted: isFilled ? Number((order.quantity * execPrice).toFixed(8)) : 0,
+      };
+    });
   }
 
   /**
@@ -366,6 +458,7 @@ export class PaperExchange extends CCXTExchange {
         status: "canceled" satisfies OrderStatus,
       },
     });
+    this.openOrders = this.openOrders.filter((openOrder) => openOrder.id !== order.id);
     this.emitOrder(order);
 
     return {

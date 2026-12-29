@@ -15,11 +15,17 @@ FROM base AS skeleton
 # Copy entire repository and scaffold
 COPY . .
 
-# Install opentrader-pro git submodule
-ARG GITHUB_TOKEN
-RUN rm -rf pro
-RUN git config --global url."https://${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
-RUN git clone https://github.com/bludnic/opentrader-pro.git pro
+# Install opentrader-pro repository using BuildKit secret (never baked into image layers or ARG history)
+RUN --mount=type=secret,id=github_token \
+    rm -rf pro && \
+    if [ -f /run/secrets/github_token ]; then \
+      TOKEN="$(cat /run/secrets/github_token)" && \
+      git clone "https://x-access-token:${TOKEN}@github.com/bludnic/opentrader-pro.git" pro && \
+      unset TOKEN; \
+    else \
+      echo "ERROR: BuildKit secret 'github_token' is required for pro.Dockerfile (never pass via --build-arg)." >&2 && \
+      exit 1; \
+    fi
 
 # Without this, `moon docker scaffold` throws an error:
 # Error: fs::read
