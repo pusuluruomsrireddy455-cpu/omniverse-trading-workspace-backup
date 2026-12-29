@@ -10,6 +10,8 @@ import { adminAuth, createContext } from "./trpc.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
 import { registerOmniverseUpgradeRoutes } from "./omniverse/upgrade-routes.js";
 import { registerBoardroomRoutes } from "./omniverse/boardroom/routes.js";
+import { registerPipelineAndReportRoutes } from "./omniverse/pipeline-routes.js";
+import { registerSchedulerAndAlertRoutes } from "./omniverse/scheduler-routes.js";
 import { registerOmniverseV1Routes } from "./omniverse/products/routes.js";
 import { getCorrelationId } from "./omniverse/products/product-registry.js";
 import { getHealthMonitor } from "./omniverse/ops/health-monitor.js";
@@ -222,6 +224,12 @@ export const createServer = (params: CreateServerOptions) => {
 
   // Register OMNIVERSE BOARDROOM (Intelligence & Governance Chamber) routes
   registerBoardroomRoutes(fastify, adminAuth);
+
+  // Register coordinated 8-engine autonomous paper-trading pipeline & plain-English reports
+  registerPipelineAndReportRoutes(fastify, adminAuth);
+
+  // Register persistent 24/7 market-tracking scheduler & event-based alerts
+  registerSchedulerAndAlertRoutes(fastify, adminAuth);
 
   // Register versioned Stage G fintech product APIs and Stage H operational APIs
   registerOmniverseV1Routes(fastify, adminAuth);

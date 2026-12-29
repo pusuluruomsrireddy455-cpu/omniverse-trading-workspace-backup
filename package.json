@@ -28,6 +28,7 @@
   "scripts": {
     "dev": "node scripts/start.mjs",
     "start": "node scripts/start.mjs",
+    "start:local": "node scripts/start-local.mjs",
     "build": "npm run db:generate && npm run build --workspace=opentrader",
     "db:generate": "npm run db:generate --workspace=@opentrader/prisma",
     "db:migrate": "npm run db:migrate --workspace=@opentrader/prisma",

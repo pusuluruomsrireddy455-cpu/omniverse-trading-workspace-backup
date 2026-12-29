@@ -564,6 +564,8 @@ export interface PersistedOmniverseState {
   indiaPortfolios?: Record<string, unknown>;
   indiaWatchlist?: string[];
   boardroom?: unknown;
+  autonomousPipeline?: unknown;
+  marketScheduler?: unknown;
 }
 
 export type ValidationStatus =

@@ -33,3 +33,7 @@ export * from "./boardroom/types.js";
 export * from "./boardroom/engine-adapters.js";
 export * from "./boardroom/manager.js";
 export * from "./boardroom/routes.js";
+export * from "./autonomous-pipeline.js";
+export * from "./pipeline-routes.js";
+export * from "./market-scheduler.js";
+export * from "./scheduler-routes.js";

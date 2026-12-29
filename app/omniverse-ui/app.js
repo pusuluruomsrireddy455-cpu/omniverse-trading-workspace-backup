@@ -29,6 +29,20 @@ import {
   loadBoardroomData,
   renderBoardroomView,
 } from "./boardroom-view.js";
+import {
+  bindCommandCentreEvents,
+  loadCommandCentreData,
+  renderCommandCentreView,
+} from "./command-centre.js";
+import {
+  bindAutomationViewEvents,
+  loadAutomationData,
+  loadReportsData,
+  loadWatchlistData,
+  renderAutomationView,
+  renderReportsView,
+  renderWatchlistView,
+} from "./automation-views.js";
 import { formatInr, formatUsdWithInr } from "./currency.js";
 
 const VIEW_LABELS = {
@@ -36,6 +50,7 @@ const VIEW_LABELS = {
   india: "Indian Markets",
   terminal: "Global Markets",
   crypto: "Crypto Markets",
+  watchlist: "Market Watchlist",
   brokers: "Broker Connection Centre",
   paper: "Paper Trading",
   portfolio: "INR Portfolio",
@@ -45,6 +60,8 @@ const VIEW_LABELS = {
   risk: "Risk Management",
   engines: "Eight-Engine Network",
   performance: "Performance Analytics",
+  automation: "Automation Control",
+  reports: "Reports",
   ops: "Operations & Diagnostics",
   boardroom: "Boardroom",
   settings: "Settings",
@@ -104,6 +121,10 @@ const state = {
   boardroomSearch: "",
   activeBoardroomMeetingId: null,
   activeBoardroomMeeting: null,
+  pipelineStatus: null,
+  pipelineDecisions: [],
+  ccReport: null,
+  ccReportPeriod: "daily",
   // Real backend snapshots
   instruments: [],
   enginesOverview: null,
@@ -522,6 +543,22 @@ async function loadCoreData() {
 
 async function loadViewData(view) {
   await loadCoreData();
+  if (view === "overview") {
+    await loadCommandCentreData(state, api);
+    return;
+  }
+  if (view === "watchlist") {
+    await loadWatchlistData(state, api);
+    return;
+  }
+  if (view === "automation") {
+    await loadAutomationData(state, api);
+    return;
+  }
+  if (view === "reports") {
+    await loadReportsData(state, api);
+    return;
+  }
   if (view === "boardroom") {
     await loadBoardroomData(state, api);
     return;
@@ -533,7 +570,7 @@ async function loadViewData(view) {
       state.symbol = cryptoInst.symbol;
     }
   }
-  if (view === "overview" || view === "terminal" || view === "crypto") {
+  if (view === "terminal" || view === "crypto") {
     const [md, intel, fcRes] = await Promise.all([
       api(
         `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
@@ -2141,9 +2178,10 @@ function renderCurrentView() {
   document.body.dataset.view = state.view;
   unmountConduitCanvas();
   const root = document.getElementById("view-root");
-  if (state.view === "overview") root.innerHTML = renderOverviewView();
+  if (state.view === "overview") root.innerHTML = renderCommandCentreView(state);
   else if (state.view === "india") root.innerHTML = renderIndiaMarketsView(state);
   else if (state.view === "terminal" || state.view === "crypto") root.innerHTML = renderTerminalView();
+  else if (state.view === "watchlist") root.innerHTML = renderWatchlistView(state);
   else if (state.view === "brokers") root.innerHTML = renderBrokersView(state);
   else if (state.view === "portfolio") root.innerHTML = renderPortfolioView(state);
   else if (state.view === "strategies") root.innerHTML = renderStrategiesView();
@@ -2153,29 +2191,64 @@ function renderCurrentView() {
   else if (state.view === "risk") root.innerHTML = renderRiskView();
   else if (state.view === "engines") root.innerHTML = renderEnginesView();
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
+  else if (state.view === "automation") root.innerHTML = renderAutomationView(state);
+  else if (state.view === "reports") root.innerHTML = renderReportsView(state);
   else if (state.view === "ops") root.innerHTML = renderOpsView(state);
   else if (state.view === "boardroom") root.innerHTML = renderBoardroomView(state);
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
   bindUpgradeViewEvents({ api, state, navigate, renderCurrentView, toast });
+  if (state.view === "overview") {
+    bindCommandCentreEvents(state, api, navigate, toast, renderCurrentView, async () => {
+      await loadCoreData();
+      await loadCommandCentreData(state, api);
+      renderCurrentView();
+    });
+  }
+  if (state.view === "watchlist" || state.view === "automation" || state.view === "reports") {
+    bindAutomationViewEvents({
+      state,
+      api,
+      navigate,
+      toast,
+      reload: async () => {
+        await loadViewData(state.view);
+        renderCurrentView();
+      },
+    });
+  }
   if (state.view === "boardroom") {
     bindBoardroomEvents(state, api, toast, renderCurrentView, async () => {
       await loadBoardroomData(state, api);
       renderCurrentView();
     });
   }
-  if (state.view === "overview") {
-    mountConduitCanvas(
-      state.enginesOverview?.engines || [],
-      state.selectedEngineId,
-      { killSwitchEngaged: Boolean(state.risk?.killSwitch?.engaged) },
-      (engId) => {
-        if (!engId) return;
-        state.selectedEngineId = engId;
-        renderCurrentView();
-      },
-    );
+}
+
+let overviewRefreshTimer = null;
+function stopOverviewAutoRefresh() {
+  if (overviewRefreshTimer) {
+    clearInterval(overviewRefreshTimer);
+    overviewRefreshTimer = null;
   }
+}
+function startOverviewAutoRefresh() {
+  stopOverviewAutoRefresh();
+  overviewRefreshTimer = setInterval(async () => {
+    if (state.view !== "overview" || state.gatePhase !== "terminal" || !state.adminAuthenticated) {
+      stopOverviewAutoRefresh();
+      return;
+    }
+    const modal = document.getElementById("cc-modal");
+    if (modal && !modal.hidden) return;
+    try {
+      await loadCoreData();
+      await loadCommandCentreData(state, api);
+      if (state.view === "overview") renderCurrentView();
+    } catch {
+      // Quietly retry on next tick
+    }
+  }, 15_000);
 }
 
 function closeMobileNav() {
@@ -2184,6 +2257,7 @@ function closeMobileNav() {
 
 async function navigate(view) {
   if (!VIEW_LABELS[view]) return;
+  stopOverviewAutoRefresh();
   state.view = view;
   closeMobileNav();
   updateGlobalChrome();
@@ -2192,6 +2266,7 @@ async function navigate(view) {
   try {
     await loadViewData(view);
     renderCurrentView();
+    if (view === "overview") startOverviewAutoRefresh();
   } catch (err) {
     root.innerHTML = `<div class="panel"><div class="form-error">Failed to load view: ${esc(err.message)}</div></div>`;
   }

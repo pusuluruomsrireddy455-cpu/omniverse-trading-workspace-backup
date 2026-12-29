@@ -34,6 +34,11 @@ dev.db-journal
 # Local Docker data & imported backup archive
 opentrader_data/
 opentrader-dev.zip
+omniverse-state.json
+omniverse-state.json.*
+backups/
+scheduler-lock.json
+*.log
 
 # pnpm prune
 /out

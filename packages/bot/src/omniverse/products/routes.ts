@@ -155,6 +155,11 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
     researchNotes: registry.intelligence.getNotes(),
     journal: registry.performance.getJournal(),
     backtestHistory: registry.backtest.getHistory(),
+    indiaPortfolios: registry.indiaPaper?.exportState(),
+    indiaWatchlist: registry.getIndiaWatchlist(),
+    boardroom: registry.boardroom?.exportState(),
+    autonomousPipeline: registry.pipeline?.exportState(),
+    marketScheduler: registry.scheduler?.exportState(),
   });
 
   // =========================================================================
@@ -627,6 +632,21 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
       (state) => {
         registry.guard.hydrate(state.risk);
         registry.execute.hydrate(state.paper);
+        if (state.indiaPortfolios) {
+          registry.indiaPaper.hydrate(state.indiaPortfolios as Parameters<typeof registry.indiaPaper.hydrate>[0]);
+        }
+        if (Array.isArray(state.indiaWatchlist)) {
+          registry.setIndiaWatchlist(state.indiaWatchlist);
+        }
+        if (state.boardroom) {
+          registry.boardroom.hydrate(state.boardroom as Parameters<typeof registry.boardroom.hydrate>[0]);
+        }
+        if (state.autonomousPipeline) {
+          registry.pipeline.hydrate(state.autonomousPipeline as Parameters<typeof registry.pipeline.hydrate>[0]);
+        }
+        if (state.marketScheduler) {
+          registry.scheduler.hydrate(state.marketScheduler as Parameters<typeof registry.scheduler.hydrate>[0]);
+        }
         if (state.researchNotes) registry.intelligence.hydrateNotes(state.researchNotes);
         if (state.journal) registry.performance.hydrateJournal(state.journal);
         if (state.backtestHistory) registry.backtest.hydrateHistory(state.backtestHistory);
