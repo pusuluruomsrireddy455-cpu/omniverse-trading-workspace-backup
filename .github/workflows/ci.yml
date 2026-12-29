@@ -39,7 +39,11 @@ jobs:
         run: npm run lint
 
       - name: Run unit & integration tests (isolated)
-        run: npx vitest run --exclude '**/processing/executors/**'
+        run: |
+          TMPDB="$(mktemp "${RUNNER_TEMP:-/tmp}/omniverse-ci-XXXXXX.db")"
+          trap 'rm -f "$TMPDB" "$TMPDB-wal" "$TMPDB-shm" "$TMPDB-journal"' EXIT
+          DATABASE_URL="file:$TMPDB" npx prisma migrate deploy --schema=packages/prisma/src/schema.prisma
+          DATABASE_URL="file:$TMPDB" npx vitest run --exclude '**/processing/executors/**'
 
       - name: Build production bundle
         run: npm run build
