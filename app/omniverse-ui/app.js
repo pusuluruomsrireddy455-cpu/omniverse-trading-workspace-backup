@@ -36,9 +36,11 @@ import {
 } from "./command-centre.js";
 import {
   bindAutomationViewEvents,
+  loadAlertsData,
   loadAutomationData,
   loadReportsData,
   loadWatchlistData,
+  renderAlertsView,
   renderAutomationView,
   renderReportsView,
   renderWatchlistView,
@@ -62,6 +64,7 @@ const VIEW_LABELS = {
   performance: "Performance Analytics",
   automation: "Automation Control",
   reports: "Reports",
+  alerts: "Alerts",
   ops: "Operations & Diagnostics",
   boardroom: "Boardroom",
   settings: "Settings",
@@ -557,6 +560,10 @@ async function loadViewData(view) {
   }
   if (view === "reports") {
     await loadReportsData(state, api);
+    return;
+  }
+  if (view === "alerts") {
+    await loadAlertsData(state, api);
     return;
   }
   if (view === "boardroom") {
@@ -2193,6 +2200,7 @@ function renderCurrentView() {
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
   else if (state.view === "automation") root.innerHTML = renderAutomationView(state);
   else if (state.view === "reports") root.innerHTML = renderReportsView(state);
+  else if (state.view === "alerts") root.innerHTML = renderAlertsView(state);
   else if (state.view === "ops") root.innerHTML = renderOpsView(state);
   else if (state.view === "boardroom") root.innerHTML = renderBoardroomView(state);
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
@@ -2205,7 +2213,7 @@ function renderCurrentView() {
       renderCurrentView();
     });
   }
-  if (state.view === "watchlist" || state.view === "automation" || state.view === "reports") {
+  if (state.view === "watchlist" || state.view === "automation" || state.view === "reports" || state.view === "alerts") {
     bindAutomationViewEvents({
       state,
       api,

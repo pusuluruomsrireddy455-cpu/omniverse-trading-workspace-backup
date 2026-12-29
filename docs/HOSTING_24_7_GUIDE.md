@@ -83,3 +83,34 @@ Verify:
 - **Health probe:** `GET /api/omniverse/health` (public) and `GET /api/v1/ops/health` (admin-protected diagnostics).
 - **Backups:** Create and restore verified backups inside **Ops** (`POST /api/v1/ops/backups`). Copy backups off-host periodically.
 - **Shutdown:** Send `SIGTERM`/`SIGINT` for clean lock release (`scheduler-lock.json`) and safe state persistence.
+
+---
+
+## 7. SQLite Limitations & PostgreSQL Migration Path
+
+SQLite + JSON state snapshots are ideal for a **single-owner, single-container private beta** (zero external DB cost, atomic local backups, fast startup). Known limitations:
+- Single writer process only — do **not** run multiple horizontal replicas against the same SQLite file.
+- Local persistent disk volume is mandatory (ephemeral container disks wipe state on restart).
+
+When scaling to multi-instance or multi-client production (separate regulated project):
+1. Provision a managed PostgreSQL instance with automated daily snapshots and India-region proximity.
+2. Update `packages/prisma/src/schema.prisma` datasource provider from `sqlite` to `postgresql` and generate fresh PostgreSQL migrations.
+3. Move `omniverse-state.json` collections (`indiaPortfolios`, `boardroom`, `marketScheduler`, `alerts`) into transactional PostgreSQL tables and replace `scheduler-lock.json` with PostgreSQL advisory locks (`pg_try_advisory_lock`).
+4. Run full Vitest + staging restore drills before cutting traffic over.
+
+---
+
+## 8. India-Region Always-On Hosting Evaluation & Incident Recovery
+
+| Hosting Option | India Region? | Persistent Disk? | Always-On? | Notes |
+| --- | --- | --- | --- | --- |
+| **AWS Lightsail / EC2 (`ap-south-1` Mumbai)** | Yes | Yes (SSD) | Yes (24/7) | Low NSE/BSE latency, predictable monthly cost, Docker Compose + Caddy HTTPS |
+| **DigitalOcean Droplet (`BLR1` Bangalore)** | Yes | Yes (SSD) | Yes (24/7) | Simple setup, automated weekly snapshots (small add-on) |
+| **Oracle / GCP (`asia-south1` Mumbai)** | Yes | Yes (Persistent Disk) | Yes (24/7) | Strong reliability; verify free-tier quota limits vs paid disk/egress |
+| **Managed PaaS (Railway / Fly.io / Render)** | Varies (mostly SG/EU) | Paid volume tier | Paid tier | Easiest Git deploys & TLS; free tiers sleep and wipe local SQLite files |
+
+**Incident Recovery Checklist:**
+1. Check `GET /api/omniverse/health` and container logs (`docker compose logs --tail=100`).
+2. Confirm `PAPER_TRADING_ONLY=true` and `scheduler-lock.json` is not held by a crashed PID (automatic `detectStalledRun()` clears expired locks after 120s).
+3. If `omniverse-state.json` is corrupt, check the auto-created `*.corrupt.*` backup and restore the latest verified archive from **Ops**.
+4. Review **Alerts** for `PROVIDER_OUTAGE`, `STALE_DATA`, `BACKUP_FAILURE`, or `KILL_SWITCH` events before resuming the scheduler.

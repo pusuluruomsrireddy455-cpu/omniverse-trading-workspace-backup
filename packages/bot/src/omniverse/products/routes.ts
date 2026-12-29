@@ -656,6 +656,12 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
     );
 
     if (!restored.ok) {
+      registry.scheduler.emitAlert({
+        severity: "CRITICAL",
+        category: "BACKUP_FAILURE",
+        title: `Backup restore failed (${backupId})`,
+        message: restored.error ?? "Backup restore failed validation.",
+      });
       opsLogger.log({
         level: "WARN",
         category: "BACKUP",

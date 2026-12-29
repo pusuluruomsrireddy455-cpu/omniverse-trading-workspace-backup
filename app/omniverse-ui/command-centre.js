@@ -266,6 +266,43 @@ export function renderCommandCentreView(state) {
         </article>
       </section>
 
+      <!-- 2B. EXTENDED PERSISTED OWNER TELEMETRY STRIP -->
+      ${(() => {
+        const invested = Math.max(0, equity - available - (ip?.reservedCashInr ?? 0));
+        const realized = ip?.realizedPnlInr ?? 0;
+        const unrealized = ip?.unrealizedPnlInr ?? 0;
+        const executedOrders = (ip?.orders || []).filter((o) => o.status === "FILLED" || o.status === "PARTIALLY_FILLED").length;
+        const rejectedOrders = (ip?.orders || []).filter((o) => o.status === "REJECTED").length;
+        const ddPct = initialCash > 0 ? Math.max(0, ((initialCash - equity) / initialCash) * 100) : 0;
+        const riskUtilPct = equity > 0 ? Math.min(100, (invested / equity) * 100) : 0;
+        const critAlerts = (state.ccAlerts || []).filter((a) => a.severity === "CRITICAL" && !a.acknowledged).length;
+        return `
+          <section class="panel cc-section" aria-label="Owner Risk and Execution Telemetry">
+            <div class="auto-kpi-grid">
+              <div class="cc-kpi panel" style="padding:10px 12px;">
+                <div class="cc-kpi-lbl">Invested Virtual Capital</div>
+                <div class="mono" style="font-size:15px;font-weight:700;">${esc(formatInr(invested))}</div>
+                <div class="cc-kpi-hint">Risk utilization: ${riskUtilPct.toFixed(1)}%</div>
+              </div>
+              <div class="cc-kpi panel" style="padding:10px 12px;">
+                <div class="cc-kpi-lbl">Realized / Unrealized P&amp;L</div>
+                <div class="mono" style="font-size:14px;font-weight:700;">${esc(formatInr(realized))} / ${esc(formatInr(unrealized))}</div>
+                <div class="cc-kpi-hint">Drawdown: ${ddPct.toFixed(2)}%</div>
+              </div>
+              <div class="cc-kpi panel" style="padding:10px 12px;">
+                <div class="cc-kpi-lbl">Orders Executed / Rejected</div>
+                <div class="mono" style="font-size:15px;font-weight:700;">${executedOrders} / ${rejectedOrders}</div>
+                <div class="cc-kpi-hint">OMNI GUARD audited</div>
+              </div>
+              <div class="cc-kpi panel" style="padding:10px 12px;">
+                <div class="cc-kpi-lbl">Unread Critical Alerts</div>
+                <div class="mono ${critAlerts > 0 ? "cc-neg" : "cc-pos"}" style="font-size:15px;font-weight:700;">${critAlerts}</div>
+                <div class="cc-kpi-hint">${critAlerts > 0 ? "Open Alerts tab to review" : "No critical warnings"}</div>
+              </div>
+            </div>
+          </section>`;
+      })()}
+
       <!-- 3. SIMPLE OWNER CONTROL CENTRE -->
       <section class="panel cc-section">
         <div class="panel-head">

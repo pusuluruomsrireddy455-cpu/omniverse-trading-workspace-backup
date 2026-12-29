@@ -63,14 +63,20 @@ function statusBadge(st) {
 // ---------------------------------------------------------------------------
 
 export async function loadWatchlistData(state, api) {
-  const [wlRes, instrumentsRes] = await Promise.all([
+  const [wlRes, instrumentsRes, catalogRes, linksRes] = await Promise.all([
     api("/api/omniverse/india/watchlist").catch(() => ({ watchlist: [] })),
     api("/api/omniverse/instruments").catch(() => ({ instruments: state.instruments || [] })),
+    api("/api/omniverse/providers/catalog").catch(() => ({ providers: [] })),
+    api(
+      `/api/omniverse/providers/research-links?symbol=${encodeURIComponent(state.researchLinkSymbol || "RELIANCE.NS")}`,
+    ).catch(() => null),
   ]);
   state.indiaWatchlistRows = wlRes?.watchlist || [];
   if (Array.isArray(instrumentsRes?.instruments)) {
     state.instruments = instrumentsRes.instruments;
   }
+  state.providerCatalog = catalogRes?.providers || [];
+  state.externalResearchLinks = linksRes || null;
   const mode = state.dataMode === "simulated" ? "simulated" : "auto";
   const quoteMap = state.watchlistQuotes || {};
   const toFetch = state.indiaWatchlistRows.slice(0, 8).map((r) => r.symbol);
@@ -87,6 +93,17 @@ export async function loadWatchlistData(state, api) {
     }),
   );
   state.watchlistQuotes = quoteMap;
+}
+
+export async function loadAlertsData(state, api) {
+  const sev = state.alertSeverityFilter && state.alertSeverityFilter !== "ALL" ? state.alertSeverityFilter : "";
+  const cat = state.alertCategoryFilter && state.alertCategoryFilter !== "ALL" ? state.alertCategoryFilter : "";
+  const params = new URLSearchParams({ limit: "80" });
+  if (sev) params.set("severity", sev);
+  if (cat) params.set("category", cat);
+  const res = await api(`/api/omniverse/alerts?${params.toString()}`).catch(() => ({ alerts: [], unreadCount: 0 }));
+  state.systemAlerts = res?.alerts || [];
+  state.unreadAlertCount = res?.unreadCount ?? state.systemAlerts.filter((a) => !a.acknowledged).length;
 }
 
 export async function loadAutomationData(state, api) {
@@ -227,6 +244,73 @@ export function renderWatchlistView(state) {
           </p>
         </section>
       </div>
+
+      <!-- External Financial Research Websites (Never Scraped) -->
+      <section class="panel cc-section">
+        <div class="panel-head">
+          <div>
+            <div class="cc-kicker">EXTERNAL RESEARCH WEBSITES · NOT MACHINE-READABLE APIS</div>
+            <h2 class="panel-title" style="margin-top:2px;">Google Finance, NSE India &amp; BSE India Links (${esc(state.externalResearchLinks?.symbol || "RELIANCE.NS")})</h2>
+          </div>
+          <select id="wl-link-symbol" class="compact-select" aria-label="Select symbol for external research links">
+            ${indiaOptions
+              .slice(0, 20)
+              .map(
+                (i) =>
+                  `<option value="${esc(i.symbol)}" ${(state.externalResearchLinks?.symbol || "RELIANCE.NS") === i.symbol ? "selected" : ""}>${esc(i.symbol)}</option>`,
+              )
+              .join("")}
+          </select>
+        </div>
+        <p class="muted" style="font-size:12px;margin:0 0 10px;">
+          Human research navigation only. OMNIVERSE does <strong>not</strong> scrape Google Finance or redistribute exchange website data.
+        </p>
+        <div class="auto-chip-row">
+          ${(state.externalResearchLinks?.links || [])
+            .map(
+              (l) =>
+                `<a class="btn btn-outline btn-sm" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.warning)}">${esc(l.label)} ↗</a>`,
+            )
+            .join("")}
+        </div>
+      </section>
+
+      <!-- Authorized Provider Evaluation Matrix -->
+      <section class="panel cc-section">
+        <div class="panel-head">
+          <h2 class="panel-title">Market Data Provider Evaluation &amp; Licensing Matrix</h2>
+          <span class="badge amber">ZERO PAID PLANS ACTIVATED</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Category</th>
+                <th>Delay</th>
+                <th>Pricing / Plan</th>
+                <th>Redistribution</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(state.providerCatalog || [])
+                .map(
+                  (p) => `
+                    <tr>
+                      <td><strong>${esc(p.name)}</strong><div class="muted" style="font-size:10.5px;">${esc(p.notes)}</div></td>
+                      <td class="mono" style="font-size:11px;">${esc(p.category)}</td>
+                      <td><span class="badge ${provBadge(p.delayClass)}">${esc(p.delayClass)}</span></td>
+                      <td style="font-size:11.5px;">${esc(p.indicativePricingNote)}</td>
+                      <td class="mono" style="font-size:10.5px;">${esc(p.redistributionAllowed)}</td>
+                      <td><span class="badge cyan">${esc(p.statusInOmniverse)}</span></td>
+                    </tr>`,
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   `;
 }
@@ -448,6 +532,7 @@ export function renderReportsView(state) {
               )
               .join("")}
             <button type="button" class="btn btn-outline btn-sm" id="rep-copy-btn">Copy Report</button>
+            <button type="button" class="btn btn-outline btn-sm" id="rep-csv-btn">Export CSV</button>
             <button type="button" class="btn btn-outline btn-sm" data-auto-nav="boardroom">Boardroom →</button>
           </div>
         </div>
@@ -522,6 +607,91 @@ export function renderReportsView(state) {
 }
 
 // ---------------------------------------------------------------------------
+// 4. DEDICATED ALERTS VIEW (Filterable History & Acknowledgement)
+// ---------------------------------------------------------------------------
+
+export function renderAlertsView(state) {
+  const alerts = state.systemAlerts || [];
+  const sevFilter = state.alertSeverityFilter || "ALL";
+  const catFilter = state.alertCategoryFilter || "ALL";
+  const unread = state.unreadAlertCount ?? alerts.filter((a) => !a.acknowledged).length;
+  const categories = [
+    "ALL",
+    "KILL_SWITCH",
+    "RISK_WARNING",
+    "DAILY_DRAWDOWN_WARNING",
+    "ORDER_REJECTION",
+    "PROVIDER_OUTAGE",
+    "STALE_DATA",
+    "SCANNER_FAILURE",
+    "ENGINE_FAILURE",
+    "BACKUP_FAILURE",
+    "SCHEDULER_RECOVERY",
+    "PAPER_DECISION",
+  ];
+
+  return `
+    <div class="cc-wrap">
+      <section class="panel cc-section">
+        <div class="panel-head">
+          <div>
+            <div class="cc-kicker">SYSTEM &amp; RISK NOTIFICATIONS · PERSISTED HISTORY</div>
+            <h1 class="panel-title" style="font-size:18px;margin-top:2px;">Alerts &amp; Audit Notifications (${unread} unread)</h1>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-outline btn-sm" type="button" id="alerts-ack-all-btn" ${unread === 0 ? "disabled" : ""}>Ack All</button>
+            <button class="btn btn-outline btn-sm" type="button" data-auto-nav="automation">Automation →</button>
+          </div>
+        </div>
+
+        <div class="auto-inline-form" style="margin-bottom:12px;">
+          <div class="cc-period-tabs">
+            ${["ALL", "CRITICAL", "WARN", "INFO"]
+              .map(
+                (sv) =>
+                  `<button type="button" class="btn btn-sm ${sevFilter === sv ? "btn-primary" : "btn-outline"}" data-alert-sev="${sv}">${sv}</button>`,
+              )
+              .join("")}
+          </div>
+          <select id="alert-cat-filter" class="compact-select" aria-label="Filter alerts by category">
+            ${categories
+              .map((c) => `<option value="${c}" ${catFilter === c ? "selected" : ""}>${c}</option>`)
+              .join("")}
+          </select>
+        </div>
+
+        ${
+          alerts.length === 0
+            ? `<div class="cc-empty">No alerts match the current filter. Critical risk events, kill-switch blocks, provider outages, stale data, backup failures, and order rejections appear here automatically.</div>`
+            : `<div class="auto-alert-list" style="max-height:560px;">
+                 ${alerts
+                   .map(
+                     (a) => `
+                       <div class="auto-alert-item ${a.acknowledged ? "acked" : ""}">
+                         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                           <span class="badge ${alertBadge(a.severity)}">${esc(a.severity)}</span>
+                           <span class="mono muted" style="font-size:10px;">${esc(a.category)}</span>
+                           ${a.symbol ? `<span class="badge cyan mono">${esc(a.symbol)}</span>` : ""}
+                           <span class="muted mono" style="font-size:10px;margin-left:auto;">${esc(fmtIst(a.timestamp))}</span>
+                         </div>
+                         <div style="font-weight:600;font-size:13px;margin-top:5px;">${esc(a.title)}</div>
+                         <div class="muted" style="font-size:12px;margin-top:2px;">${esc(a.message)}</div>
+                         ${
+                           a.acknowledged
+                             ? `<div class="muted" style="font-size:10.5px;margin-top:5px;">Acknowledged</div>`
+                             : `<button class="btn btn-outline btn-sm" style="margin-top:6px;" type="button" data-alert-ack="${esc(a.id)}">Acknowledge</button>`
+                         }
+                       </div>`,
+                   )
+                   .join("")}
+               </div>`
+        }
+      </section>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
 // EVENT BINDINGS
 // ---------------------------------------------------------------------------
 
@@ -532,6 +702,10 @@ export function bindAutomationViewEvents({ state, api, navigate, toast, reload }
 
   // Watchlist events
   document.getElementById("wl-refresh-btn")?.addEventListener("click", () => reload());
+  document.getElementById("wl-link-symbol")?.addEventListener("change", async (e) => {
+    state.researchLinkSymbol = e.target.value;
+    await reload();
+  });
   document.getElementById("wl-add-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const symbol = document.getElementById("wl-add-select")?.value;
@@ -652,6 +826,40 @@ export function bindAutomationViewEvents({ state, api, navigate, toast, reload }
       await reload();
     }),
   );
+
+  document.querySelectorAll("[data-alert-sev]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      state.alertSeverityFilter = btn.dataset.alertSev;
+      await reload();
+    }),
+  );
+
+  document.getElementById("alert-cat-filter")?.addEventListener("change", async (e) => {
+    state.alertCategoryFilter = e.target.value;
+    await reload();
+  });
+
+  document.getElementById("rep-csv-btn")?.addEventListener("click", async () => {
+    const period = state.reportsPeriod || "daily";
+    try {
+      const res = await fetch(`/api/omniverse/reports/export.csv?period=${encodeURIComponent(period)}`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `omniverse-${period}-paper-report.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast(`Exported ${period} CSV report.`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
 
   document.getElementById("rep-copy-btn")?.addEventListener("click", async () => {
     const r = state.activeReport;

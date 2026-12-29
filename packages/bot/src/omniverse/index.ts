@@ -37,3 +37,4 @@ export * from "./autonomous-pipeline.js";
 export * from "./pipeline-routes.js";
 export * from "./market-scheduler.js";
 export * from "./scheduler-routes.js";
+export * from "./providers/market-data-provider.js";

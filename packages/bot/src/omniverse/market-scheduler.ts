@@ -18,6 +18,9 @@ export type AlertCategory =
   | "KILL_SWITCH"
   | "ENGINE_FAILURE"
   | "PAPER_DECISION"
+  | "ORDER_REJECTION"
+  | "DAILY_DRAWDOWN_WARNING"
+  | "BACKUP_FAILURE"
   | "REPORT_READY"
   | "SCHEDULER_RECOVERY";
 
@@ -150,6 +153,7 @@ export class MarketSchedulerService {
   private alerts: SystemAlert[] = [];
 
   private activeRunId: string | null = null;
+  private activeRunStartedAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private registryRef: OmniverseRegistry | null = null;
   private disposed = false;
@@ -254,8 +258,31 @@ export class MarketSchedulerService {
     return alert;
   }
 
-  listAlerts(limit = 40): SystemAlert[] {
-    return this.alerts.slice(0, Math.min(100, Math.max(1, limit)));
+  listAlerts(
+    limit = 40,
+    filters?: { severity?: AlertSeverity; category?: AlertCategory },
+  ): SystemAlert[] {
+    let items = this.alerts;
+    if (filters?.severity) items = items.filter((a) => a.severity === filters.severity);
+    if (filters?.category) items = items.filter((a) => a.category === filters.category);
+    return items.slice(0, Math.min(100, Math.max(1, limit)));
+  }
+
+  detectStalledRun(nowMs = Date.now()): boolean {
+    if (this.activeRunId && this.activeRunStartedAt && nowMs - this.activeRunStartedAt > LEASE_TTL_MS) {
+      const stalledId = this.activeRunId;
+      this.activeRunId = null;
+      this.activeRunStartedAt = null;
+      this.releaseLock();
+      this.emitAlert({
+        severity: "CRITICAL",
+        category: "SCANNER_FAILURE",
+        title: `Stalled scan recovered (${stalledId})`,
+        message: `Scan ${stalledId} exceeded lease TTL (${Math.round(LEASE_TTL_MS / 1000)}s) and was safely cleared.`,
+      });
+      return true;
+    }
+    return false;
   }
 
   acknowledgeAlert(id: string): boolean {
@@ -487,6 +514,7 @@ export class MarketSchedulerService {
     trigger: "SCHEDULED" | "MANUAL" | "RECOVERY" = "MANUAL",
     options?: { forceAllMarkets?: boolean; dataMode?: "auto" | "simulated" },
   ): Promise<{ ok: boolean; scan?: ScanRunRecord; skipped?: boolean; reason?: string }> {
+    this.detectStalledRun();
     if (this.activeRunId) {
       return { ok: false, skipped: true, reason: `Overlapping scan prevented (active: ${this.activeRunId}).` };
     }
@@ -497,6 +525,7 @@ export class MarketSchedulerService {
 
     this.activeRunId = scanId;
     const startedAt = Date.now();
+    this.activeRunStartedAt = startedAt;
     const dataMode = options?.dataMode ?? this.config.dataMode;
     const targets: MarketScanTargetResult[] = [];
     let errorCount = 0;
@@ -518,6 +547,20 @@ export class MarketSchedulerService {
         };
         this.recordScan(rec);
         return { ok: true, scan: rec, skipped: true, reason: "KILL_SWITCH_ENGAGED" };
+      }
+
+      // Check Indian portfolio drawdown warning threshold (>= 5%)
+      const inPf = registry.indiaPaper.getSnapshot();
+      if (inPf && inPf.initialCashInr > 0) {
+        const ddPct = ((inPf.initialCashInr - inPf.equityInr) / inPf.initialCashInr) * 100;
+        if (ddPct >= 5) {
+          this.emitAlert({
+            severity: ddPct >= 10 ? "CRITICAL" : "WARN",
+            category: "DAILY_DRAWDOWN_WARNING",
+            title: `Paper portfolio drawdown warning (${ddPct.toFixed(2)}%)`,
+            message: `Virtual equity dropped ${ddPct.toFixed(2)}% below starting capital (OMNI GUARD limits enforced).`,
+          });
+        }
       }
 
       const force = Boolean(options?.forceAllMarkets || trigger === "MANUAL");
@@ -558,7 +601,7 @@ export class MarketSchedulerService {
         for (let attempt = 0; attempt <= this.config.maxRetries; attempt += 1) {
           try {
             const quote = await withTimeout(
-              registry.data.getVerifiedQuote(job.symbol, dataMode),
+              registry.data.getVerifiedQuote(job.symbol, { mode: dataMode }),
               this.config.providerTimeoutMs,
               `${job.symbol} quote`,
             );
@@ -566,25 +609,38 @@ export class MarketSchedulerService {
             let outcome = `DATA_${quote.provenance}`;
 
             if (job.market === "INDIA" && quote.provenance !== "UNAVAILABLE") {
-              const dec = await withTimeout(
-                registry.pipeline.runCycle(registry, {
-                  symbol: job.symbol,
-                  dataMode,
-                  timeframe: "1d",
-                }),
-                this.config.providerTimeoutMs,
-                `${job.symbol} 8-engine cycle`,
-              );
-              decisionId = dec.id;
-              outcome = dec.finalOutcome;
-              if (dec.finalOutcome === "PAPER_ORDER_EXECUTED") {
-                this.emitAlert({
-                  severity: "INFO",
-                  category: "PAPER_DECISION",
-                  title: `Virtual trade executed on ${job.symbol}`,
-                  message: dec.plainExplanation,
-                  symbol: job.symbol,
-                });
+              // On scheduled runs, avoid running Indian equity strategies outside OPEN session
+              if (trigger === "SCHEDULED" && nse.session !== "OPEN" && dataMode !== "simulated") {
+                outcome = `MARKET_${nse.session}_SKIPPED`;
+              } else {
+                const dec = await withTimeout(
+                  registry.pipeline.runCycle(registry, {
+                    symbol: job.symbol,
+                    dataMode,
+                    timeframe: "1d",
+                  }),
+                  this.config.providerTimeoutMs,
+                  `${job.symbol} 8-engine cycle`,
+                );
+                decisionId = dec.id;
+                outcome = dec.finalOutcome;
+                if (dec.finalOutcome === "PAPER_ORDER_EXECUTED") {
+                  this.emitAlert({
+                    severity: "INFO",
+                    category: "PAPER_DECISION",
+                    title: `Virtual trade executed on ${job.symbol}`,
+                    message: dec.plainExplanation,
+                    symbol: job.symbol,
+                  });
+                } else if (dec.finalOutcome === "REJECTED_SAFE") {
+                  this.emitAlert({
+                    severity: "WARN",
+                    category: "ORDER_REJECTION",
+                    title: `Paper order blocked on ${job.symbol}`,
+                    message: dec.rejectionReason || dec.plainExplanation,
+                    symbol: job.symbol,
+                  });
+                }
               }
             } else if (quote.provenance === "UNAVAILABLE") {
               this.emitAlert({
@@ -678,6 +734,7 @@ export class MarketSchedulerService {
       return { ok: true, scan: rec };
     } finally {
       this.activeRunId = null;
+      this.activeRunStartedAt = null;
       this.releaseLock();
     }
   }
