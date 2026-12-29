@@ -16,7 +16,7 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   dailyLossLimitUsd: 5_000,
   maxDrawdownPct: 15,
   duplicateWindowMs: 5_000,
-  allowedMarketClasses: ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"],
+  allowedMarketClasses: ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX", "COMMODITIES"],
 };
 
 const MAX_AUDIT_ENTRIES = 200;
@@ -84,7 +84,7 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
     };
     const allowedMarkets: MarketClass[] = Array.isArray(patch.allowedMarketClasses)
       ? patch.allowedMarketClasses.filter((m): m is MarketClass =>
-          ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"].includes(m),
+          ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX", "COMMODITIES"].includes(m),
         )
       : this.limits.allowedMarketClasses;
 

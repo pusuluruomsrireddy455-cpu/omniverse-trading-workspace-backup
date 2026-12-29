@@ -16,6 +16,8 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard-skin.css" />
+    <link rel="stylesheet" href="/boardroom-meeting.css" />
   </head>
   <body data-view="overview" data-gate="intro">
     <!-- SCREEN 1 — OFFICIAL BRAND INTRODUCTION (EXACT 25-SECOND SEQUENCE) -->
@@ -111,24 +113,37 @@
         </div>
 
         <nav class="ref-top-nav" id="nav-list" aria-label="Primary Navigation">
-          <button class="nav-item active" data-view="overview" type="button">Command</button>
-          <button class="nav-item" data-view="india" type="button">India</button>
-          <button class="nav-item" data-view="terminal" type="button">Global</button>
-          <button class="nav-item" data-view="crypto" type="button">Crypto</button>
+          <button class="nav-item active" data-view="overview" type="button">Command Centre</button>
+          <button class="nav-item" data-view="india" type="button">Indian Market</button>
+          <button class="nav-item" data-view="terminal" type="button">International</button>
+          <button class="nav-item" data-view="crypto" type="button">Cryptocurrency</button>
+          <button class="nav-item" data-view="forex" type="button">Forex</button>
+          <button class="nav-item" data-view="commodities" type="button">Commodities</button>
+          <div class="nav-sep" aria-hidden="true"></div>
+          <button class="nav-item" data-view="watchlist" type="button">Watchlist</button>
+          <button class="nav-item" data-view="strategies" type="button">Strategy Lab</button>
+          <button class="nav-item" data-view="backtest" type="button">Backtest Centre</button>
+          <button class="nav-item" data-view="paper" type="button">Paper Trading</button>
+          <button class="nav-item" data-view="risk" type="button">Risk Centre</button>
+          <button class="nav-item" data-view="engines" type="button">Engine Control</button>
+          <button class="nav-item" data-view="performance" type="button">Performance</button>
+          <button class="nav-item" data-view="api_monitor" type="button">API Monitor</button>
+          <div class="nav-sep" aria-hidden="true"></div>
           <button class="nav-item" data-view="brokers" type="button">Brokers</button>
-          <button class="nav-item" data-view="paper" type="button">Paper</button>
-          <button class="nav-item" data-view="portfolio" type="button">Portfolio</button>
-          <button class="nav-item" data-view="strategies" type="button">Strategy</button>
-          <button class="nav-item" data-view="backtest" type="button">Backtest</button>
+          <button class="nav-item" data-view="vault" type="button">API Vault</button>
+          <button class="nav-item" data-view="portfolio" type="button">INR Portfolio</button>
           <button class="nav-item" data-view="research" type="button">Research</button>
-          <button class="nav-item" data-view="risk" type="button">Risk</button>
-          <button class="nav-item" data-view="engines" type="button">Engines</button>
-          <button class="nav-item" data-view="performance" type="button">Perf</button>
-          <button class="nav-item" data-view="ops" type="button">Ops</button>
+          <button class="nav-item" data-view="automation" type="button">Automation</button>
+          <button class="nav-item" data-view="reports" type="button">Reports</button>
+          <button class="nav-item" data-view="alerts" type="button">Alerts</button>
+          <button class="nav-item" data-view="ops" type="button">Operations</button>
           <button class="nav-item nav-item-boardroom" data-view="boardroom" type="button">Boardroom</button>
+          <button class="nav-item nav-item-boardroom" data-view="boardroom_live" type="button">Boardroom Live</button>
           <button class="nav-item" data-view="settings" type="button">Settings</button>
+          <div class="sidebar-guard" id="sidebar-guard"><span class="sg-shield">&#128737;</span><div><strong>OMNI GUARD</strong><small id="sidebar-guard-text">Risk Protection Active</small></div></div>
         </nav>
 
+        <div class="ref-tagline hide-mobile">GLOBAL INTELLIGENCE <i>&bull;</i> QUANTITATIVE INSIGHTS <i>&bull;</i> SMARTER DECISIONS</div>
         <div class="ref-top-right">
           <span class="ref-status-pill hide-mobile lock-pill">PAPER</span>
           <select id="global-data-mode" class="compact-select" aria-label="Market Data Mode">

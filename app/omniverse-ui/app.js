@@ -29,6 +29,40 @@ import {
   loadBoardroomData,
   renderBoardroomView,
 } from "./boardroom-view.js";
+import {
+  bindCommandCentreEvents,
+  loadCommandCentreData,
+  renderCommandCentreView,
+} from "./command-centre.js";
+import {
+  bindAutomationViewEvents,
+  loadAlertsData,
+  loadAutomationData,
+  loadReportsData,
+  loadWatchlistData,
+  renderAlertsView,
+  renderAutomationView,
+  renderReportsView,
+  renderWatchlistView,
+} from "./automation-views.js";
+import {
+  bindVaultAndLiveEvents,
+  loadBoardroomLiveData,
+  loadVaultData,
+  renderBoardroomLiveView,
+  renderBrokerVaultView,
+} from "./vault-and-live-views.js";
+import { closeActiveBoardroomSession } from "./boardroom-meeting.js";
+import {
+  bindGlobalMarketsEvents,
+  loadApiMonitorData,
+  loadCommoditiesViewData,
+  loadForexViewData,
+  renderApiProviderMonitorView,
+  renderCommoditiesView,
+  renderForexView,
+} from "./global-markets-views.js";
+import { bindDashboardHome, loadDashboardHomeData, renderDashboardHome } from "./dashboard-home.js";
 import { formatInr, formatUsdWithInr } from "./currency.js";
 
 const VIEW_LABELS = {
@@ -36,7 +70,12 @@ const VIEW_LABELS = {
   india: "Indian Markets",
   terminal: "Global Markets",
   crypto: "Crypto Markets",
+  forex: "Forex Terminal",
+  commodities: "Commodities Terminal",
+  watchlist: "Market Watchlist",
+  api_monitor: "API Provider Monitor",
   brokers: "Broker Connection Centre",
+  vault: "Broker API Vault",
   paper: "Paper Trading",
   portfolio: "INR Portfolio",
   strategies: "Strategy Lab",
@@ -45,8 +84,12 @@ const VIEW_LABELS = {
   risk: "Risk Management",
   engines: "Eight-Engine Network",
   performance: "Performance Analytics",
+  automation: "Automation Control",
+  reports: "Reports",
+  alerts: "Alerts",
   ops: "Operations & Diagnostics",
   boardroom: "Boardroom",
+  boardroom_live: "Boardroom Live (WebRTC)",
   settings: "Settings",
 };
 
@@ -104,6 +147,10 @@ const state = {
   boardroomSearch: "",
   activeBoardroomMeetingId: null,
   activeBoardroomMeeting: null,
+  pipelineStatus: null,
+  pipelineDecisions: [],
+  ccReport: null,
+  ccReportPeriod: "daily",
   // Real backend snapshots
   instruments: [],
   enginesOverview: null,
@@ -258,6 +305,13 @@ function updateGlobalChrome() {
     }
   }
 
+  const sg = document.getElementById("sidebar-guard");
+  if (sg) {
+    const halted = Boolean(state.risk?.killSwitch?.engaged);
+    sg.classList.toggle("halted", halted);
+    const t = document.getElementById("sidebar-guard-text");
+    if (t) t.textContent = halted ? "KILL SWITCH ENGAGED" : "Risk Protection Active";
+  }
   const banner = document.getElementById("kill-switch-banner");
   const ks = state.risk?.killSwitch;
   if (banner) {
@@ -522,8 +576,51 @@ async function loadCoreData() {
 
 async function loadViewData(view) {
   await loadCoreData();
+  if (view === "overview") {
+    await Promise.all([loadCommandCentreData(state, api), loadDashboardHomeData(state, api)]);
+    return;
+  }
+  if (view === "watchlist") {
+    await loadWatchlistData(state, api);
+    return;
+  }
+  if (view === "automation") {
+    await loadAutomationData(state, api);
+    return;
+  }
+  if (view === "reports") {
+    await loadReportsData(state, api);
+    return;
+  }
+  if (view === "alerts") {
+    await loadAlertsData(state, api);
+    return;
+  }
+  if (view === "vault") {
+    await loadVaultData(state, api);
+    return;
+  }
+  if (view === "boardroom_live") {
+    await loadBoardroomLiveData(state, api);
+    return;
+  }
   if (view === "boardroom") {
     await loadBoardroomData(state, api);
+    return;
+  }
+  if (view === "forex") {
+    await loadForexViewData(state, api);
+    updateGlobalChrome();
+    return;
+  }
+  if (view === "commodities") {
+    await loadCommoditiesViewData(state, api);
+    updateGlobalChrome();
+    return;
+  }
+  if (view === "api_monitor") {
+    await loadApiMonitorData(state, api);
+    updateGlobalChrome();
     return;
   }
   if (view === "crypto") {
@@ -533,7 +630,7 @@ async function loadViewData(view) {
       state.symbol = cryptoInst.symbol;
     }
   }
-  if (view === "overview" || view === "terminal" || view === "crypto") {
+  if (view === "terminal" || view === "crypto") {
     const [md, intel, fcRes] = await Promise.all([
       api(
         `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
@@ -1217,6 +1314,7 @@ function renderTerminalView() {
             <option value="NSE_BSE" ${state.marketFilter === "NSE_BSE" ? "selected" : ""}>NSE / BSE</option>
             <option value="INTL_EQUITIES" ${state.marketFilter === "INTL_EQUITIES" ? "selected" : ""}>Intl Equities</option>
             <option value="FOREX" ${state.marketFilter === "FOREX" ? "selected" : ""}>Forex</option>
+            <option value="COMMODITIES" ${state.marketFilter === "COMMODITIES" ? "selected" : ""}>Commodities</option>
           </select>
         </div>
         <div class="table-wrap" style="max-height:390px;overflow-y:auto;">
@@ -2141,9 +2239,13 @@ function renderCurrentView() {
   document.body.dataset.view = state.view;
   unmountConduitCanvas();
   const root = document.getElementById("view-root");
-  if (state.view === "overview") root.innerHTML = renderOverviewView();
+  if (state.view === "overview") root.innerHTML = `${renderDashboardHome(state)}<details class="dh-details"><summary>Owner controls, engine cards &amp; reports (Command Centre)</summary>${renderCommandCentreView(state)}</details>`;
   else if (state.view === "india") root.innerHTML = renderIndiaMarketsView(state);
   else if (state.view === "terminal" || state.view === "crypto") root.innerHTML = renderTerminalView();
+  else if (state.view === "forex") root.innerHTML = renderForexView(state);
+  else if (state.view === "commodities") root.innerHTML = renderCommoditiesView(state);
+  else if (state.view === "api_monitor") root.innerHTML = renderApiProviderMonitorView(state);
+  else if (state.view === "watchlist") root.innerHTML = renderWatchlistView(state);
   else if (state.view === "brokers") root.innerHTML = renderBrokersView(state);
   else if (state.view === "portfolio") root.innerHTML = renderPortfolioView(state);
   else if (state.view === "strategies") root.innerHTML = renderStrategiesView();
@@ -2153,29 +2255,98 @@ function renderCurrentView() {
   else if (state.view === "risk") root.innerHTML = renderRiskView();
   else if (state.view === "engines") root.innerHTML = renderEnginesView();
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
+  else if (state.view === "automation") root.innerHTML = renderAutomationView(state);
+  else if (state.view === "reports") root.innerHTML = renderReportsView(state);
+  else if (state.view === "alerts") root.innerHTML = renderAlertsView(state);
+  else if (state.view === "vault") root.innerHTML = renderBrokerVaultView(state);
+  else if (state.view === "boardroom_live") root.innerHTML = renderBoardroomLiveView(state);
   else if (state.view === "ops") root.innerHTML = renderOpsView(state);
   else if (state.view === "boardroom") root.innerHTML = renderBoardroomView(state);
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
   bindUpgradeViewEvents({ api, state, navigate, renderCurrentView, toast });
+  if (state.view === "forex" || state.view === "commodities" || state.view === "api_monitor") {
+    bindGlobalMarketsEvents({
+      state,
+      api,
+      toast,
+      reload: async () => {
+        await loadViewData(state.view);
+        renderCurrentView();
+      },
+    });
+  }
+  if (state.view === "overview") {
+    bindDashboardHome({
+      state,
+      reload: async () => {
+        await loadDashboardHomeData(state, api);
+        renderCurrentView();
+      },
+    });
+    bindCommandCentreEvents(state, api, navigate, toast, renderCurrentView, async () => {
+      await loadCoreData();
+      await loadCommandCentreData(state, api);
+      renderCurrentView();
+    });
+  }
+  if (state.view === "watchlist" || state.view === "automation" || state.view === "reports" || state.view === "alerts") {
+    bindAutomationViewEvents({
+      state,
+      api,
+      navigate,
+      toast,
+      reload: async () => {
+        await loadViewData(state.view);
+        renderCurrentView();
+      },
+    });
+  }
+  if (state.view === "vault" || state.view === "boardroom_live") {
+    bindVaultAndLiveEvents({
+      state,
+      api,
+      navigate,
+      toast,
+      rerender: renderCurrentView,
+      reload: async () => {
+        await loadViewData(state.view);
+        renderCurrentView();
+      },
+    });
+  }
   if (state.view === "boardroom") {
     bindBoardroomEvents(state, api, toast, renderCurrentView, async () => {
       await loadBoardroomData(state, api);
       renderCurrentView();
     });
   }
-  if (state.view === "overview") {
-    mountConduitCanvas(
-      state.enginesOverview?.engines || [],
-      state.selectedEngineId,
-      { killSwitchEngaged: Boolean(state.risk?.killSwitch?.engaged) },
-      (engId) => {
-        if (!engId) return;
-        state.selectedEngineId = engId;
-        renderCurrentView();
-      },
-    );
+}
+
+let overviewRefreshTimer = null;
+function stopOverviewAutoRefresh() {
+  if (overviewRefreshTimer) {
+    clearInterval(overviewRefreshTimer);
+    overviewRefreshTimer = null;
   }
+}
+function startOverviewAutoRefresh() {
+  stopOverviewAutoRefresh();
+  overviewRefreshTimer = setInterval(async () => {
+    if (state.view !== "overview" || state.gatePhase !== "terminal" || !state.adminAuthenticated) {
+      stopOverviewAutoRefresh();
+      return;
+    }
+    const modal = document.getElementById("cc-modal");
+    if (modal && !modal.hidden) return;
+    try {
+      await loadCoreData();
+      await loadCommandCentreData(state, api);
+      if (state.view === "overview") renderCurrentView();
+    } catch {
+      // Quietly retry on next tick
+    }
+  }, 15_000);
 }
 
 function closeMobileNav() {
@@ -2184,6 +2355,7 @@ function closeMobileNav() {
 
 async function navigate(view) {
   if (!VIEW_LABELS[view]) return;
+  stopOverviewAutoRefresh();
   state.view = view;
   closeMobileNav();
   updateGlobalChrome();
@@ -2192,6 +2364,7 @@ async function navigate(view) {
   try {
     await loadViewData(view);
     renderCurrentView();
+    if (view === "overview") startOverviewAutoRefresh();
   } catch (err) {
     root.innerHTML = `<div class="panel"><div class="form-error">Failed to load view: ${esc(err.message)}</div></div>`;
   }
@@ -2748,6 +2921,7 @@ const INTRO_RING_CIRCUMFERENCE = 2 * Math.PI * 52; // 326.7256
 let introTimerId = null;
 
 function clearPrivateState() {
+  closeActiveBoardroomSession();
   state.adminAuthenticated = false;
   state.sessionExpiresAt = null;
   state.portfolio = null;
@@ -2756,6 +2930,10 @@ function clearPrivateState() {
   state.performance = null;
   state.events = [];
   state.fxState = null;
+  state.globalProvidersMonitor = null;
+  state.globalOverview = null;
+  state.forexOverview = null;
+  state.commoditiesOverview = null;
   const root = document.getElementById("view-root");
   if (root) root.innerHTML = "";
 }

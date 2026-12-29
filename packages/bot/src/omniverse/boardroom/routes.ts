@@ -63,7 +63,7 @@ async function buildLiveContext(adminAuth: AdminAuthenticator): Promise<Boardroo
     timestamp: null,
   };
   try {
-    const fxQuote = await registry.data.getVerifiedQuote("USD/INR", "auto");
+    const fxQuote = await registry.data.getVerifiedQuote("USD/INR", { mode: "auto" });
     if (fxQuote.provenance !== "UNAVAILABLE" && Number.isFinite(fxQuote.price) && fxQuote.price > 0) {
       fxUsdInr = {
         available: true,

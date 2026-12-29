@@ -340,10 +340,16 @@ export function buildEngineBoardReport(
     // OMNI_PERFORMANCE
     const perf = registry.performance.getReport();
     const journal = registry.performance.getJournal();
+    const pipeStatus = registry.pipeline.getStatus();
+    const schedStatus = registry.scheduler.getStatus();
     evidence.push(
       ev("E8", "ops_status", ctx.opsStatus),
       ev("E8", "database_status", ctx.databaseStatus, ctx.databaseStatus === "HEALTHY" ? "VERIFIED" : "UNAVAILABLE"),
       ev("E8", "persistence_status", ctx.persistenceStatus, ctx.persistenceStatus === "HEALTHY" ? "VERIFIED" : "UNAVAILABLE"),
+      ev("E8", "pipeline_mode", pipeStatus.mode),
+      ev("E8", "pipeline_decisions", String(pipeStatus.totalDecisionsRecorded)),
+      ev("E8", "scheduler_status", schedStatus.status),
+      ev("E8", "scheduler_scans", `${schedStatus.successfulScans}/${schedStatus.totalScans} ok (${schedStatus.failedScans} failed)`),
       ev("E8", "global_executions", String(perf.summary.totalExecutions)),
       ev("E8", "journal_entries", String(journal.length)),
     );
@@ -356,6 +362,8 @@ export function buildEngineBoardReport(
     }
     completedFacts.push(
       `Ops status: ${ctx.opsStatus} | DB: ${ctx.databaseStatus} | State persistence: ${ctx.persistenceStatus}.`,
+      `Coordinated 8-engine paper pipeline: ${pipeStatus.mode} (${pipeStatus.totalDecisionsRecorded} recorded decision(s)).`,
+      `24/7 Market Scheduler: ${schedStatus.status} (${schedStatus.successfulScans} ok / ${schedStatus.failedScans} failed, ${schedStatus.missedRunsRecovered} recovered, ${schedStatus.unreadAlertCount} unread alert(s)).`,
       `Journal entries: ${journal.length}. Global paper executions: ${perf.summary.totalExecutions}.`,
     );
     if (ctx.databaseStatus !== "HEALTHY") {

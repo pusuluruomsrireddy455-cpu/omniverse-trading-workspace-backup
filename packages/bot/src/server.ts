@@ -10,6 +10,12 @@ import { adminAuth, createContext } from "./trpc.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
 import { registerOmniverseUpgradeRoutes } from "./omniverse/upgrade-routes.js";
 import { registerBoardroomRoutes } from "./omniverse/boardroom/routes.js";
+import { registerPipelineAndReportRoutes } from "./omniverse/pipeline-routes.js";
+import { registerSchedulerAndAlertRoutes } from "./omniverse/scheduler-routes.js";
+import { registerTradingModeRoutes } from "./omniverse/trading-mode/routes.js";
+import { registerBrokerVaultRoutes } from "./omniverse/vault/routes.js";
+import { registerBoardroomLiveRoutes } from "./omniverse/boardroom/live-routes.js";
+import { registerGlobalMarketRoutes } from "./omniverse/global/routes.js";
 import { registerOmniverseV1Routes } from "./omniverse/products/routes.js";
 import { getCorrelationId } from "./omniverse/products/product-registry.js";
 import { getHealthMonitor } from "./omniverse/ops/health-monitor.js";
@@ -141,7 +147,14 @@ export const createServer = (params: CreateServerOptions) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "strict-origin-when-cross-origin");
     reply.header("X-DNS-Prefetch-Control", "off");
-    reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    // API responses keep the strict deny policy. HTML documents may request camera / microphone /
+    // display capture for the SAME ORIGIN only (Boardroom Live) — browsers still prompt the user.
+    reply.header(
+      "Permissions-Policy",
+      req.url.startsWith("/api/")
+        ? "camera=(), microphone=(), geolocation=()"
+        : "camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self), geolocation=()",
+    );
     if (req.url.startsWith("/api/")) {
       reply.header("Cache-Control", "no-store");
     }
@@ -222,6 +235,24 @@ export const createServer = (params: CreateServerOptions) => {
 
   // Register OMNIVERSE BOARDROOM (Intelligence & Governance Chamber) routes
   registerBoardroomRoutes(fastify, adminAuth);
+
+  // Register coordinated 8-engine autonomous paper-trading pipeline & plain-English reports
+  registerPipelineAndReportRoutes(fastify, adminAuth);
+
+  // Register persistent 24/7 market-tracking scheduler & event-based alerts
+  registerSchedulerAndAlertRoutes(fastify, adminAuth);
+
+  // Register separated PAPER/LIVE trading-mode gate & Upstox readiness APIs
+  registerTradingModeRoutes(fastify, adminAuth);
+
+  // Register dedicated encrypted Broker API Vault routes
+  registerBrokerVaultRoutes(fastify, adminAuth);
+
+  // Register WebRTC Boardroom Live signalling & conference routes
+  registerBoardroomLiveRoutes(fastify, adminAuth);
+
+  // Register Global Multi-Provider Market Intelligence, FX, Commodities & API Quota Monitor routes
+  registerGlobalMarketRoutes(fastify, adminAuth);
 
   // Register versioned Stage G fintech product APIs and Stage H operational APIs
   registerOmniverseV1Routes(fastify, adminAuth);

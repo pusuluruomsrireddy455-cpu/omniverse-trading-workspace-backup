@@ -1,4 +1,6 @@
 import { BaseOmniverseEngine } from "./engine-base.js";
+import { MultiProviderMarketRouter } from "./global/multi-provider-router.js";
+import { detectGlobalMarketSession, normalizeSymbolInput } from "./global/normalizer.js";
 import { getIndianMarketSession } from "./india-market.js";
 import type {
   Candle,
@@ -37,74 +39,104 @@ const YAHOO_INTERVAL: Record<Timeframe, { interval: string; range: string }> = {
 };
 
 export const OMNIVERSE_INSTRUMENTS: Instrument[] = [
-  // Crypto (public read-only market data)
+  // Crypto (public 24/7 read-only market data via Binance Public + CoinGecko fallback)
   {
     symbol: "BTC/USDT", displayName: "Bitcoin / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
-    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "BTC", quoteCurrency: "USDT", providerSymbol: "BTCUSDT",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "BTC", quoteCurrency: "USDT", providerSymbol: "BTCUSDT",
+    providerMappings: { coingeckoId: "bitcoin", binance: "BTCUSDT" },
     minQty: 0.0001, tickSize: 0.01, tradable: true,
   },
   {
     symbol: "ETH/USDT", displayName: "Ethereum / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
-    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "ETH", quoteCurrency: "USDT", providerSymbol: "ETHUSDT",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "ETH", quoteCurrency: "USDT", providerSymbol: "ETHUSDT",
+    providerMappings: { coingeckoId: "ethereum", binance: "ETHUSDT" },
     minQty: 0.001, tickSize: 0.01, tradable: true,
   },
   {
     symbol: "SOL/USDT", displayName: "Solana / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
-    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "SOL", quoteCurrency: "USDT", providerSymbol: "SOLUSDT",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "SOL", quoteCurrency: "USDT", providerSymbol: "SOLUSDT",
+    providerMappings: { coingeckoId: "solana", binance: "SOLUSDT" },
     minQty: 0.01, tickSize: 0.01, tradable: true,
   },
   {
     symbol: "XRP/USDT", displayName: "XRP / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
-    exchange: "CRYPTO", segment: "SPOT", baseCurrency: "XRP", quoteCurrency: "USDT", providerSymbol: "XRPUSDT",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "XRP", quoteCurrency: "USDT", providerSymbol: "XRPUSDT",
+    providerMappings: { coingeckoId: "ripple", binance: "XRPUSDT" },
+    minQty: 1, tickSize: 0.0001, tradable: true,
+  },
+  {
+    symbol: "BNB/USDT", displayName: "BNB / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "BNB", quoteCurrency: "USDT", providerSymbol: "BNBUSDT",
+    providerMappings: { coingeckoId: "binancecoin", binance: "BNBUSDT" },
+    minQty: 0.01, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "ADA/USDT", displayName: "Cardano / Tether", marketClass: "CRYPTO", venue: "Public Crypto Feed",
+    exchange: "CRYPTO", segment: "SPOT", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "ADA", quoteCurrency: "USDT", providerSymbol: "ADAUSDT",
+    providerMappings: { coingeckoId: "cardano", binance: "ADAUSDT" },
     minQty: 1, tickSize: 0.0001, tradable: true,
   },
 
   // Indian Benchmark & Sector Indices (non-tradable in cash segment; use ETFs for cash paper trading)
   {
     symbol: "NIFTY50", displayName: "NIFTY 50 Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY 50", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY 50", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^NSEI", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY 50", upstox: "NSE_INDEX|Nifty 50", dhan: { securityId: "13", exchangeSegment: "IDX_I" } },
   },
   {
     symbol: "BANKNIFTY", displayName: "NIFTY Bank Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY BANK", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY BANK", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^NSEBANK", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY BANK", upstox: "NSE_INDEX|Nifty Bank", dhan: { securityId: "25", exchangeSegment: "IDX_I" } },
   },
   {
     symbol: "NIFTYNEXT50", displayName: "NIFTY Next 50 Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY NEXT 50", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY NEXT 50", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^NSMIDCP", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY NEXT 50", upstox: "NSE_INDEX|Nifty Next 50" },
   },
   {
     symbol: "SENSEX", displayName: "BSE SENSEX Index", marketClass: "NSE_BSE", venue: "BSE India",
-    exchange: "BSE", segment: "INDEX", tradingsymbol: "SENSEX", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "BSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "SENSEX", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^BSESN", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "BSE:SENSEX", upstox: "BSE_INDEX|SENSEX", dhan: { securityId: "51", exchangeSegment: "IDX_I" } },
   },
   {
     symbol: "NIFTYIT", displayName: "NIFTY IT Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY IT", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY IT", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^CNXIT", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY IT", upstox: "NSE_INDEX|Nifty IT" },
   },
   {
     symbol: "NIFTYPHARMA", displayName: "NIFTY Pharma Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY PHARMA", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY PHARMA", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^CNXPHARMA", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY PHARMA", upstox: "NSE_INDEX|Nifty Pharma" },
   },
   {
     symbol: "NIFTYAUTO", displayName: "NIFTY Auto Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY AUTO", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY AUTO", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^CNXAUTO", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY AUTO", upstox: "NSE_INDEX|Nifty Auto" },
   },
   {
     symbol: "NIFTYFMCG", displayName: "NIFTY FMCG Sector Index", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "INDEX", tradingsymbol: "NIFTY FMCG", baseCurrency: "INR", quoteCurrency: "INR",
+    exchange: "NSE", segment: "INDEX", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTY FMCG", baseCurrency: "INR", quoteCurrency: "INR",
     providerSymbol: "^CNXFMCG", minQty: 1, qtyStep: 1, tickSize: 0.05, tradable: false,
     brokerSymbols: { kite: "NSE:NIFTY FMCG", upstox: "NSE_INDEX|Nifty FMCG" },
   },
@@ -112,61 +144,71 @@ export const OMNIVERSE_INSTRUMENTS: Instrument[] = [
   // Liquid NSE Equities (INR cash segment)
   {
     symbol: "RELIANCE.NS", displayName: "Reliance Industries Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
     providerSymbol: "RELIANCE.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:RELIANCE", upstox: "NSE_EQ|INE002A01018", dhan: { securityId: "2885", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "TCS.NS", displayName: "Tata Consultancy Services Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
     providerSymbol: "TCS.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:TCS", upstox: "NSE_EQ|INE467B01029", dhan: { securityId: "11536", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "HDFCBANK.NS", displayName: "HDFC Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
     providerSymbol: "HDFCBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:HDFCBANK", upstox: "NSE_EQ|INE040A01034", dhan: { securityId: "1333", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "INFY.NS", displayName: "Infosys Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "INFY", baseCurrency: "INFY", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "INFY", baseCurrency: "INFY", quoteCurrency: "INR",
     providerSymbol: "INFY.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:INFY", upstox: "NSE_EQ|INE009A01021", dhan: { securityId: "1594", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "ICICIBANK.NS", displayName: "ICICI Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "ICICIBANK", baseCurrency: "ICICIBANK", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "ICICIBANK", baseCurrency: "ICICIBANK", quoteCurrency: "INR",
     providerSymbol: "ICICIBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:ICICIBANK", upstox: "NSE_EQ|INE090A01021", dhan: { securityId: "4963", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "SBIN.NS", displayName: "State Bank of India", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "SBIN", baseCurrency: "SBIN", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "SBIN", baseCurrency: "SBIN", quoteCurrency: "INR",
     providerSymbol: "SBIN.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:SBIN", upstox: "NSE_EQ|INE062A01020", dhan: { securityId: "3045", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "BHARTIARTL.NS", displayName: "Bharti Airtel Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "BHARTIARTL", baseCurrency: "BHARTIARTL", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "BHARTIARTL", baseCurrency: "BHARTIARTL", quoteCurrency: "INR",
     providerSymbol: "BHARTIARTL.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:BHARTIARTL", upstox: "NSE_EQ|INE397D01024", dhan: { securityId: "10604", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "ITC.NS", displayName: "ITC Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "ITC", baseCurrency: "ITC", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "ITC", baseCurrency: "ITC", quoteCurrency: "INR",
     providerSymbol: "ITC.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:ITC", upstox: "NSE_EQ|INE154A01025", dhan: { securityId: "1660", exchangeSegment: "NSE_EQ" } },
   },
   {
     symbol: "LT.NS", displayName: "Larsen & Toubro Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "LT", baseCurrency: "LT", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "LT", baseCurrency: "LT", quoteCurrency: "INR",
     providerSymbol: "LT.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:LT", upstox: "NSE_EQ|INE018A01030" },
   },
   {
     symbol: "KOTAKBANK.NS", displayName: "Kotak Mahindra Bank Ltd", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "EQUITY", tradingsymbol: "KOTAKBANK", baseCurrency: "KOTAKBANK", quoteCurrency: "INR",
+    exchange: "NSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "KOTAKBANK", baseCurrency: "KOTAKBANK", quoteCurrency: "INR",
     providerSymbol: "KOTAKBANK.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "NSE:KOTAKBANK", upstox: "NSE_EQ|INE237A01028" },
   },
@@ -174,19 +216,22 @@ export const OMNIVERSE_INSTRUMENTS: Instrument[] = [
   // Liquid BSE Equities (INR cash segment)
   {
     symbol: "RELIANCE.BO", displayName: "Reliance Industries Ltd (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
-    exchange: "BSE", segment: "EQUITY", tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
+    exchange: "BSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "RELIANCE", baseCurrency: "RELIANCE", quoteCurrency: "INR",
     providerSymbol: "RELIANCE.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "BSE:RELIANCE", upstox: "BSE_EQ|INE002A01018" },
   },
   {
     symbol: "TCS.BO", displayName: "Tata Consultancy Services (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
-    exchange: "BSE", segment: "EQUITY", tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
+    exchange: "BSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "TCS", baseCurrency: "TCS", quoteCurrency: "INR",
     providerSymbol: "TCS.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "BSE:TCS", upstox: "BSE_EQ|INE467B01029" },
   },
   {
     symbol: "HDFCBANK.BO", displayName: "HDFC Bank Ltd (BSE)", marketClass: "NSE_BSE", venue: "BSE India",
-    exchange: "BSE", segment: "EQUITY", tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
+    exchange: "BSE", segment: "EQUITY", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "HDFCBANK", baseCurrency: "HDFCBANK", quoteCurrency: "INR",
     providerSymbol: "HDFCBANK.BO", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.05, tradable: true,
     brokerSymbols: { kite: "BSE:HDFCBANK", upstox: "BSE_EQ|INE040A01034" },
   },
@@ -194,56 +239,228 @@ export const OMNIVERSE_INSTRUMENTS: Instrument[] = [
   // Indian ETFs (liquid cash-tradable index & gold ETFs)
   {
     symbol: "NIFTYBEES.NS", displayName: "Nippon India ETF Nifty 50 BeES", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "ETF", tradingsymbol: "NIFTYBEES", baseCurrency: "NIFTYBEES", quoteCurrency: "INR",
+    exchange: "NSE", segment: "ETF", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "NIFTYBEES", baseCurrency: "NIFTYBEES", quoteCurrency: "INR",
     providerSymbol: "NIFTYBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
     brokerSymbols: { kite: "NSE:NIFTYBEES", upstox: "NSE_EQ|INF204KB14I2" },
   },
   {
     symbol: "BANKBEES.NS", displayName: "Nippon India ETF Bank BeES", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "ETF", tradingsymbol: "BANKBEES", baseCurrency: "BANKBEES", quoteCurrency: "INR",
+    exchange: "NSE", segment: "ETF", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "BANKBEES", baseCurrency: "BANKBEES", quoteCurrency: "INR",
     providerSymbol: "BANKBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
     brokerSymbols: { kite: "NSE:BANKBEES", upstox: "NSE_EQ|INF204KB15I9" },
   },
   {
     symbol: "JUNIORBEES.NS", displayName: "Nippon India ETF Nifty Next 50 BeES", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "ETF", tradingsymbol: "JUNIORBEES", baseCurrency: "JUNIORBEES", quoteCurrency: "INR",
+    exchange: "NSE", segment: "ETF", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "JUNIORBEES", baseCurrency: "JUNIORBEES", quoteCurrency: "INR",
     providerSymbol: "JUNIORBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
     brokerSymbols: { kite: "NSE:JUNIORBEES", upstox: "NSE_EQ|INF204KB16I7" },
   },
   {
     symbol: "GOLDBEES.NS", displayName: "Nippon India ETF Gold BeES", marketClass: "NSE_BSE", venue: "NSE India",
-    exchange: "NSE", segment: "ETF", tradingsymbol: "GOLDBEES", baseCurrency: "GOLDBEES", quoteCurrency: "INR",
+    exchange: "NSE", segment: "ETF", region: "INDIA", timezone: "Asia/Kolkata",
+    tradingsymbol: "GOLDBEES", baseCurrency: "GOLDBEES", quoteCurrency: "INR",
     providerSymbol: "GOLDBEES.NS", minQty: 1, qtyStep: 1, lotSize: 1, tickSize: 0.01, tradable: true,
     brokerSymbols: { kite: "NSE:GOLDBEES", upstox: "NSE_EQ|INF204KB17I5" },
   },
 
-  // International Equities
+  // International Equities & Indices — United States, United Kingdom, Europe, Asia
   {
     symbol: "AAPL", displayName: "Apple Inc.", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
-    exchange: "NASDAQ", segment: "EQUITY", baseCurrency: "AAPL", quoteCurrency: "USD", providerSymbol: "AAPL",
+    exchange: "NASDAQ", segment: "EQUITY", region: "US", timezone: "America/New_York",
+    baseCurrency: "AAPL", quoteCurrency: "USD", providerSymbol: "AAPL",
     minQty: 1, tickSize: 0.01, tradable: true,
   },
   {
     symbol: "MSFT", displayName: "Microsoft Corporation", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
-    exchange: "NASDAQ", segment: "EQUITY", baseCurrency: "MSFT", quoteCurrency: "USD", providerSymbol: "MSFT",
+    exchange: "NASDAQ", segment: "EQUITY", region: "US", timezone: "America/New_York",
+    baseCurrency: "MSFT", quoteCurrency: "USD", providerSymbol: "MSFT",
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "NVDA", displayName: "NVIDIA Corporation", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "EQUITY", region: "US", timezone: "America/New_York",
+    baseCurrency: "NVDA", quoteCurrency: "USD", providerSymbol: "NVDA",
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "GOOGL", displayName: "Alphabet Inc. Class A", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "EQUITY", region: "US", timezone: "America/New_York",
+    baseCurrency: "GOOGL", quoteCurrency: "USD", providerSymbol: "GOOGL",
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "AMZN", displayName: "Amazon.com Inc.", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "EQUITY", region: "US", timezone: "America/New_York",
+    baseCurrency: "AMZN", quoteCurrency: "USD", providerSymbol: "AMZN",
     minQty: 1, tickSize: 0.01, tradable: true,
   },
   {
     symbol: "SPY", displayName: "SPDR S&P 500 ETF", marketClass: "INTL_EQUITIES", venue: "NYSE Arca",
-    exchange: "NYSE_ARCA", segment: "ETF", baseCurrency: "SPY", quoteCurrency: "USD", providerSymbol: "SPY",
+    exchange: "NYSE_ARCA", segment: "ETF", region: "US", timezone: "America/New_York",
+    baseCurrency: "SPY", quoteCurrency: "USD", providerSymbol: "SPY",
     minQty: 1, tickSize: 0.01, tradable: true,
   },
+  {
+    symbol: "QQQ", displayName: "Invesco QQQ Trust (NASDAQ-100 ETF)", marketClass: "INTL_EQUITIES", venue: "NASDAQ",
+    exchange: "NASDAQ", segment: "ETF", region: "US", timezone: "America/New_York",
+    baseCurrency: "QQQ", quoteCurrency: "USD", providerSymbol: "QQQ",
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "SPX500", displayName: "S&P 500 Index", marketClass: "INTL_EQUITIES", venue: "S&P US",
+    exchange: "NYSE", segment: "INDEX", region: "US", timezone: "America/New_York",
+    baseCurrency: "USD", quoteCurrency: "USD", providerSymbol: "^GSPC",
+    minQty: 1, tickSize: 0.01, tradable: false,
+  },
+  {
+    symbol: "SHEL.L", displayName: "Shell plc (London)", marketClass: "INTL_EQUITIES", venue: "London Stock Exchange",
+    exchange: "LSE", segment: "EQUITY", region: "UK", timezone: "Europe/London",
+    baseCurrency: "SHEL", quoteCurrency: "GBP", providerSymbol: "SHEL.L",
+    providerMappings: { alphaVantage: "SHEL.LON", twelveData: "SHEL:LSE", yahoo: "SHEL.L" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "AZN.L", displayName: "AstraZeneca plc (London)", marketClass: "INTL_EQUITIES", venue: "London Stock Exchange",
+    exchange: "LSE", segment: "EQUITY", region: "UK", timezone: "Europe/London",
+    baseCurrency: "AZN", quoteCurrency: "GBP", providerSymbol: "AZN.L",
+    providerMappings: { alphaVantage: "AZN.LON", twelveData: "AZN:LSE", yahoo: "AZN.L" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "FTSE100", displayName: "FTSE 100 Index (UK)", marketClass: "INTL_EQUITIES", venue: "London Stock Exchange",
+    exchange: "LSE", segment: "INDEX", region: "UK", timezone: "Europe/London",
+    baseCurrency: "GBP", quoteCurrency: "GBP", providerSymbol: "^FTSE",
+    minQty: 1, tickSize: 0.01, tradable: false,
+  },
+  {
+    symbol: "SAP.DE", displayName: "SAP SE (XETRA Frankfurt)", marketClass: "INTL_EQUITIES", venue: "Deutsche Börse XETRA",
+    exchange: "XETRA", segment: "EQUITY", region: "EUROPE", timezone: "Europe/Berlin",
+    baseCurrency: "SAP", quoteCurrency: "EUR", providerSymbol: "SAP.DE",
+    providerMappings: { alphaVantage: "SAP.DEX", twelveData: "SAP:XETR", yahoo: "SAP.DE" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "SIE.DE", displayName: "Siemens AG (XETRA Frankfurt)", marketClass: "INTL_EQUITIES", venue: "Deutsche Börse XETRA",
+    exchange: "XETRA", segment: "EQUITY", region: "EUROPE", timezone: "Europe/Berlin",
+    baseCurrency: "SIE", quoteCurrency: "EUR", providerSymbol: "SIE.DE",
+    providerMappings: { alphaVantage: "SIE.DEX", twelveData: "SIE:XETR", yahoo: "SIE.DE" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "DAX40", displayName: "DAX 40 Performance Index (Germany)", marketClass: "INTL_EQUITIES", venue: "Deutsche Börse XETRA",
+    exchange: "XETRA", segment: "INDEX", region: "EUROPE", timezone: "Europe/Berlin",
+    baseCurrency: "EUR", quoteCurrency: "EUR", providerSymbol: "^GDAXI",
+    minQty: 1, tickSize: 0.01, tradable: false,
+  },
+  {
+    symbol: "7203.T", displayName: "Toyota Motor Corp (Tokyo)", marketClass: "INTL_EQUITIES", venue: "Tokyo Stock Exchange",
+    exchange: "TSE", segment: "EQUITY", region: "ASIA", timezone: "Asia/Tokyo",
+    baseCurrency: "7203", quoteCurrency: "JPY", providerSymbol: "7203.T",
+    providerMappings: { yahoo: "7203.T", twelveData: "7203:JPX" },
+    minQty: 100, tickSize: 0.5, tradable: true,
+  },
+  {
+    symbol: "6758.T", displayName: "Sony Group Corp (Tokyo)", marketClass: "INTL_EQUITIES", venue: "Tokyo Stock Exchange",
+    exchange: "TSE", segment: "EQUITY", region: "ASIA", timezone: "Asia/Tokyo",
+    baseCurrency: "6758", quoteCurrency: "JPY", providerSymbol: "6758.T",
+    providerMappings: { yahoo: "6758.T", twelveData: "6758:JPX" },
+    minQty: 100, tickSize: 0.5, tradable: true,
+  },
+  {
+    symbol: "NIKKEI225", displayName: "Nikkei 225 Index (Japan)", marketClass: "INTL_EQUITIES", venue: "Tokyo Stock Exchange",
+    exchange: "TSE", segment: "INDEX", region: "ASIA", timezone: "Asia/Tokyo",
+    baseCurrency: "JPY", quoteCurrency: "JPY", providerSymbol: "^N225",
+    minQty: 1, tickSize: 1, tradable: false,
+  },
 
-  // Forex
+  // Forex (Major, Minor & INR Currency Pairs)
   {
     symbol: "EUR/USD", displayName: "Euro / US Dollar", marketClass: "FOREX", venue: "Spot FX Reference",
-    exchange: "FX", segment: "FOREX", baseCurrency: "EUR", quoteCurrency: "USD", providerSymbol: "EURUSD=X",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "EUR", quoteCurrency: "USD", providerSymbol: "EURUSD=X",
+    minQty: 100, tickSize: 0.0001, tradable: true,
+  },
+  {
+    symbol: "GBP/USD", displayName: "British Pound / US Dollar", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "GBP", quoteCurrency: "USD", providerSymbol: "GBPUSD=X",
+    minQty: 100, tickSize: 0.0001, tradable: true,
+  },
+  {
+    symbol: "USD/JPY", displayName: "US Dollar / Japanese Yen", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "USD", quoteCurrency: "JPY", providerSymbol: "USDJPY=X",
+    minQty: 100, tickSize: 0.001, tradable: true,
+  },
+  {
+    symbol: "AUD/USD", displayName: "Australian Dollar / US Dollar", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "AUD", quoteCurrency: "USD", providerSymbol: "AUDUSD=X",
     minQty: 100, tickSize: 0.0001, tradable: true,
   },
   {
     symbol: "USD/INR", displayName: "US Dollar / Indian Rupee", marketClass: "FOREX", venue: "Spot FX Reference",
-    exchange: "FX", segment: "FOREX", baseCurrency: "USD", quoteCurrency: "INR", providerSymbol: "USDINR=X",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "USD", quoteCurrency: "INR", providerSymbol: "USDINR=X",
     minQty: 100, tickSize: 0.001, tradable: true,
+  },
+  {
+    symbol: "EUR/INR", displayName: "Euro / Indian Rupee", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "EUR", quoteCurrency: "INR", providerSymbol: "EURINR=X",
+    minQty: 100, tickSize: 0.001, tradable: true,
+  },
+  {
+    symbol: "GBP/INR", displayName: "British Pound / Indian Rupee", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "GBP", quoteCurrency: "INR", providerSymbol: "GBPINR=X",
+    minQty: 100, tickSize: 0.001, tradable: true,
+  },
+  {
+    symbol: "EUR/GBP", displayName: "Euro / British Pound", marketClass: "FOREX", venue: "Spot FX Reference",
+    exchange: "FX", segment: "FOREX", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "EUR", quoteCurrency: "GBP", providerSymbol: "EURGBP=X",
+    minQty: 100, tickSize: 0.0001, tradable: true,
+  },
+
+  // Commodities (Precious Metals & Energy Benchmarks)
+  {
+    symbol: "XAU/USD", displayName: "Gold Spot / Futures (USD/oz)", marketClass: "COMMODITIES", venue: "Global Commodities Reference",
+    exchange: "COMMODITY", segment: "COMMODITY", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "XAU", quoteCurrency: "USD", providerSymbol: "GC=F",
+    providerMappings: { yahoo: "GC=F", twelveData: "XAU/USD" },
+    minQty: 1, tickSize: 0.1, tradable: true,
+  },
+  {
+    symbol: "XAG/USD", displayName: "Silver Spot / Futures (USD/oz)", marketClass: "COMMODITIES", venue: "Global Commodities Reference",
+    exchange: "COMMODITY", segment: "COMMODITY", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "XAG", quoteCurrency: "USD", providerSymbol: "SI=F",
+    providerMappings: { yahoo: "SI=F", twelveData: "XAG/USD" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "WTI/USD", displayName: "WTI Crude Oil (USD/bbl)", marketClass: "COMMODITIES", venue: "Global Energy Reference",
+    exchange: "COMMODITY", segment: "COMMODITY", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "WTI", quoteCurrency: "USD", providerSymbol: "CL=F",
+    providerMappings: { yahoo: "CL=F", twelveData: "WTI/USD" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "BRENT/USD", displayName: "Brent Crude Oil (USD/bbl)", marketClass: "COMMODITIES", venue: "Global Energy Reference",
+    exchange: "COMMODITY", segment: "COMMODITY", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "BRENT", quoteCurrency: "USD", providerSymbol: "BZ=F",
+    providerMappings: { yahoo: "BZ=F", twelveData: "BRENT/USD" },
+    minQty: 1, tickSize: 0.01, tradable: true,
+  },
+  {
+    symbol: "NATGAS/USD", displayName: "Henry Hub Natural Gas (USD/MMBtu)", marketClass: "COMMODITIES", venue: "Global Energy Reference",
+    exchange: "COMMODITY", segment: "COMMODITY", region: "GLOBAL", timezone: "UTC",
+    baseCurrency: "NATGAS", quoteCurrency: "USD", providerSymbol: "NG=F",
+    providerMappings: { yahoo: "NG=F", twelveData: "NG/USD" },
+    minQty: 10, tickSize: 0.001, tradable: true,
   },
 ];
 
@@ -253,6 +470,8 @@ const SIMULATED_SEED_PRICE: Record<string, number> = {
   "ETH/USDT": 2180,
   "SOL/USDT": 148,
   "XRP/USDT": 2.32,
+  "BNB/USDT": 612,
+  "ADA/USDT": 0.74,
   NIFTY50: 23450,
   BANKNIFTY: 50120,
   NIFTYNEXT50: 66800,
@@ -280,9 +499,34 @@ const SIMULATED_SEED_PRICE: Record<string, number> = {
   "GOLDBEES.NS": 64.25,
   AAPL: 221,
   MSFT: 408,
+  NVDA: 134,
+  GOOGL: 178,
+  AMZN: 204,
   SPY: 572,
+  QQQ: 492,
+  SPX500: 5740,
+  "SHEL.L": 26.8,
+  "AZN.L": 114.5,
+  FTSE100: 8560,
+  "SAP.DE": 248.4,
+  "SIE.DE": 212.1,
+  DAX40: 22450,
+  "7203.T": 2840,
+  "6758.T": 3420,
+  NIKKEI225: 38600,
   "EUR/USD": 1.084,
+  "GBP/USD": 1.292,
+  "USD/JPY": 149.8,
+  "AUD/USD": 0.635,
   "USD/INR": 86.25,
+  "EUR/INR": 93.49,
+  "GBP/INR": 111.43,
+  "EUR/GBP": 0.839,
+  "XAU/USD": 2910.5,
+  "XAG/USD": 32.4,
+  "WTI/USD": 68.4,
+  "BRENT/USD": 72.1,
+  "NATGAS/USD": 3.85,
 };
 
 export interface MarketDataProvider {
@@ -613,9 +857,13 @@ export class OmniDataEngine extends BaseOmniverseEngine {
   readonly division = "FINANCIAL_TECHNOLOGY" as const;
   readonly responsibility =
     "Multi-market OHLCV ingestion, validation, timestamp normalization, caching, gap detection, and data-provenance tracking.";
-  protected readonly inputs = ["Symbol & timeframe", "MarketDataProvider adapters (Crypto, NSE/BSE, Equities, Forex)"];
+  protected readonly inputs = [
+    "Symbol & timeframe",
+    "MultiProviderMarketRouter (Alpha Vantage, Twelve Data, CoinGecko, Binance, Yahoo, Upstox Boundary)",
+  ];
   protected readonly outputs = ["Validated Candle[]", "DataProvenance tag", "DataQualityReport"];
 
+  readonly globalRouter = new MultiProviderMarketRouter();
   private providers: MarketDataProvider[] = [
     new BinancePublicCryptoProvider(),
     new YahooPublicChartProvider(),
@@ -635,16 +883,16 @@ export class OmniDataEngine extends BaseOmniverseEngine {
 
   setBrokerQuoteHook(hook: (instrument: Instrument) => Promise<VerifiedQuote | null>) {
     this.brokerQuoteHook = hook;
+    this.globalRouter.setBrokerQuoteHook(hook);
   }
 
   /**
    * Fetch a verified quote with explicit provider, exchange, timestamp, dataAgeMs,
-   * provenance (LIVE/DELAYED/HISTORICAL/CACHED/SIMULATED/UNAVAILABLE), and IST market status.
-   * Connected broker feeds take priority for NSE/BSE instruments; never fabricates LIVE data.
+   * provenance (LIVE/DELAYED/HISTORICAL/CACHED/SIMULATED/UNAVAILABLE), and global market status.
    */
   async getVerifiedQuote(
     symbol: string,
-    options?: { mode?: "auto" | "live" | "simulated"; maxAgeMs?: number },
+    options?: { mode?: "auto" | "live" | "simulated"; maxAgeMs?: number; backgroundScan?: boolean },
   ): Promise<VerifiedQuote> {
     const fetchedAt = Date.now();
     const maxAgeMs = options?.maxAgeMs ?? 180_000;
@@ -674,9 +922,7 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     const marketStatus: MarketSessionState =
       instrument.marketClass === "NSE_BSE"
         ? getIndianMarketSession(instrument.exchange === "BSE" ? "BSE" : "NSE", fetchedAt).session
-        : instrument.marketClass === "CRYPTO"
-        ? "OPEN"
-        : "UNKNOWN";
+        : detectGlobalMarketSession(instrument, fetchedAt).session;
 
     if (mode === "simulated") {
       const px = this.getSimulatedReferencePrice(instrument.symbol);
@@ -709,13 +955,14 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       }
     }
 
-    // 2. Fallback to public market-data candle series (Binance LIVE crypto / Yahoo DELAYED equities/FX)
-    const tf: Timeframe = instrument.marketClass === "NSE_BSE" ? "5m" : instrument.marketClass === "CRYPTO" ? "5m" : "1d";
-    const series = await this.getMarketSeries({ symbol: instrument.symbol, timeframe: tf, limit: 30, mode: mode === "live" ? "live" : "auto" });
-    const latest = series.candles[series.candles.length - 1];
-    if (!latest || series.provenance === "UNAVAILABLE") {
+    // 2. Priority multi-provider router (Alpha Vantage -> Twelve Data -> Binance/CoinGecko -> Yahoo)
+    const canonical = await this.globalRouter.fetchCanonicalQuote(instrument, {
+      backgroundScan: options?.backgroundScan,
+      now: fetchedAt,
+    });
+    if (canonical.validationStatus === "REJECTED" || canonical.classification === "UNAVAILABLE" || canonical.price <= 0) {
       return {
-        provider: series.source || "none",
+        provider: canonical.dataSource || "none",
         symbol: instrument.symbol,
         exchange,
         currency,
@@ -726,45 +973,47 @@ export class OmniDataEngine extends BaseOmniverseEngine {
         provenance: "UNAVAILABLE",
         marketStatus,
         fetchedAt,
-        disclaimer: "No verified live or delayed quote available. Connect a supported broker or use explicit SIMULATED mode.",
-        error: series.error || "Upstream feed unreachable.",
+        disclaimer: "No verified live or delayed quote available. Configure a provider key or use explicit SIMULATED mode.",
+        error: canonical.quality.issues[0] || "Upstream feed unreachable.",
       };
     }
 
-    const dataAgeMs = Math.max(0, fetchedAt - latest.timestamp);
-    const isStale = dataAgeMs > maxAgeMs;
-    const isIndianClosed = instrument.marketClass === "NSE_BSE" && marketStatus === "CLOSED";
+    this.lastProviderStatus[String(canonical.provider)] = "OK";
+    const dataAgeMs = canonical.eventTimestamp !== null ? Math.max(0, fetchedAt - canonical.eventTimestamp) : null;
+    const isStale = dataAgeMs === null ? true : dataAgeMs > maxAgeMs;
+    const isClosed = marketStatus === "CLOSED";
     const provenance: DataProvenance =
-      series.provenance === "CACHED"
+      canonical.classification === "CACHED"
         ? "CACHED"
-        : isIndianClosed && series.provenance !== "SIMULATED"
-        ? "HISTORICAL"
-        : series.provenance;
+        : isClosed && instrument.marketClass === "NSE_BSE"
+          ? "HISTORICAL"
+          : canonical.classification;
 
     return {
-      provider: series.source,
+      provider: canonical.dataSource,
       symbol: instrument.symbol,
       exchange,
-      currency,
-      price: latest.close,
-      open: latest.open,
-      high: latest.high,
-      low: latest.low,
-      volume: latest.volume,
-      timestamp: latest.timestamp,
+      currency: canonical.currency,
+      price: canonical.price,
+      open: canonical.open,
+      high: canonical.high,
+      low: canonical.low,
+      previousClose: canonical.previousClose,
+      volume: canonical.volume,
+      timestamp: canonical.eventTimestamp,
       dataAgeMs,
       isStale,
       provenance,
-      marketStatus,
+      marketStatus: canonical.marketStatus || marketStatus,
       fetchedAt,
       disclaimer:
         provenance === "LIVE"
           ? "Read-only public market quote. PAPER_TRADING_ONLY enforced."
           : provenance === "DELAYED"
-          ? "Delayed public market data (NOT real-time exchange feed). Connect a broker API for live quotes."
-          : provenance === "HISTORICAL"
-          ? "Market is currently closed; showing last traded historical session price."
-          : "Served from cache; verify freshness before order execution.",
+            ? "Delayed market data (NOT real-time exchange feed). Connect a licensed feed for real-time quotes."
+            : provenance === "HISTORICAL"
+              ? "Market is currently closed; showing last traded historical session price."
+              : "Served from cache; verify freshness before order execution.",
     };
   }
 
@@ -787,12 +1036,13 @@ export class OmniDataEngine extends BaseOmniverseEngine {
   }
 
   getInstrument(symbol: string): Instrument | undefined {
-    const normalized = symbol.trim().toUpperCase();
+    const normalized = normalizeSymbolInput(symbol);
     return OMNIVERSE_INSTRUMENTS.find((i) => i.symbol.toUpperCase() === normalized);
   }
 
   getSimulatedReferencePrice(symbol: string): number {
-    return SIMULATED_SEED_PRICE[symbol.trim().toUpperCase()] ?? 100;
+    const normalized = normalizeSymbolInput(symbol);
+    return SIMULATED_SEED_PRICE[normalized] ?? 100;
   }
 
   async getMarketSeries(options: {
@@ -801,6 +1051,7 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     limit?: number;
     mode?: "auto" | "live" | "simulated";
     bypassCache?: boolean;
+    backgroundScan?: boolean;
   }): Promise<MarketSeriesResult> {
     const started = performance.now();
     const timeframe: Timeframe = options.timeframe ?? "1h";
@@ -824,7 +1075,6 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       };
     }
 
-    // Track & enforce per-minute upstream rate limit (never blocks offline simulation or fresh cache)
     const now = Date.now();
     this.requestTimestamps = this.requestTimestamps.filter((ts) => now - ts < 60_000);
 
@@ -835,6 +1085,8 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       return {
         symbol: instrument.symbol,
         marketClass: instrument.marketClass,
+        exchange: instrument.exchange ?? instrument.venue,
+        currency: instrument.quoteCurrency,
         timeframe,
         source: "Deterministic Offline Simulation Generator",
         provenance: "SIMULATED",
@@ -852,7 +1104,6 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     if (!options.bypassCache) {
       const cached = this.cache.get(cacheKey);
       if (cached && cached.expiresAt > now) {
-        // Refresh LRU position
         this.cache.delete(cacheKey);
         this.cache.set(cacheKey, cached);
         this.cacheHits += 1;
@@ -899,116 +1150,101 @@ export class OmniDataEngine extends BaseOmniverseEngine {
     }
     this.requestTimestamps.push(now);
 
-    const provider = this.providers.find((p) => p.supports(instrument));
-    if (provider) {
-      const fetchTask = (async (): Promise<MarketSeriesResult | null> => {
-        try {
-          const fetched = await provider.fetchCandles(instrument, timeframe, limit);
-          const { candles, quality } = validateAndNormalizeCandles(fetched.candles, timeframe, now);
-          if (candles.length > 0) {
-            this.lastProviderStatus[provider.id] = "OK";
-            const lastCandleTs = candles[candles.length - 1].timestamp;
-            const isStaleLive =
-              fetched.provenance === "LIVE" &&
-              quality.stalenessMs !== null &&
-              quality.stalenessMs > TIMEFRAME_MS[timeframe] * 6;
-            const effectiveProvenance: DataProvenance = isStaleLive ? "DELAYED" : fetched.provenance;
-            const result: MarketSeriesResult = {
-              symbol: instrument.symbol,
-              marketClass: instrument.marketClass,
-              timeframe,
-              source: fetched.source,
-              provenance: effectiveProvenance,
-              candles,
-              quality,
-              fetchedAt: now,
-              lastCandleTimestamp: lastCandleTs,
-              marketStatus: fetched.marketStatus ?? "UNKNOWN",
-              disclaimer:
-                effectiveProvenance === "LIVE"
-                  ? "Public read-only market data. Informational only; paper execution enforced."
-                  : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
-            };
-            this.pruneCache(now);
-            this.cache.set(cacheKey, { result, expiresAt: now + this.cacheTtlMs });
-            this.recordSuccess(performance.now() - started, "HEALTHY");
-            return result;
-          }
-          return null;
-        } catch (err) {
-          this.lastProviderStatus[provider.id] = "UNAVAILABLE";
-          this.recordError("PROVIDER_FETCH_FAILED", err, true);
+    const fetchTask = (async (): Promise<MarketSeriesResult | null> => {
+      try {
+        const canonical = await this.globalRouter.fetchCanonicalCandles(instrument, timeframe, limit, {
+          bypassCache: options.bypassCache,
+          backgroundScan: options.backgroundScan,
+          now,
+        });
+        if (canonical.candles.length === 0 || canonical.classification === "UNAVAILABLE") {
           return null;
         }
-      })();
-
-      const wrapped: Promise<MarketSeriesResult> = fetchTask.then((res) => {
-        if (res) return res;
-        const staleFallback = this.cache.get(cacheKey);
-        if (staleFallback && staleFallback.result.candles.length > 0) {
-          this.recordSuccess(performance.now() - started, "DEGRADED");
-          return {
-            ...staleFallback.result,
-            provenance: "CACHED",
-            disclaimer: "Upstream feed unreachable; returning stale CACHED market data.",
-          };
-        }
-        this.recordSuccess(performance.now() - started, "DEGRADED");
-        return {
+        const { candles, quality } = validateAndNormalizeCandles(canonical.candles, timeframe, now);
+        if (candles.length === 0) return null;
+        this.lastProviderStatus[String(canonical.provider)] = "OK";
+        const lastCandleTs = candles[candles.length - 1]!.timestamp;
+        const isStaleLive =
+          canonical.classification === "LIVE" &&
+          quality.stalenessMs !== null &&
+          quality.stalenessMs > TIMEFRAME_MS[timeframe] * 6;
+        const effectiveProvenance: DataProvenance = isStaleLive ? "DELAYED" : canonical.classification;
+        const result: MarketSeriesResult = {
           symbol: instrument.symbol,
           marketClass: instrument.marketClass,
+          exchange: canonical.exchange,
+          currency: canonical.currency,
           timeframe,
-          source: provider.id,
-          provenance: "UNAVAILABLE",
-          candles: [],
-          quality: validateAndNormalizeCandles([], timeframe, now).quality,
+          source: canonical.dataSource,
+          provenance: effectiveProvenance,
+          candles,
+          quality,
           fetchedAt: now,
+          lastCandleTimestamp: lastCandleTs,
+          marketStatus: canonical.marketStatus,
           disclaimer:
-            "Live/delayed public market feed is currently unavailable in this environment. Switch explicitly to SIMULATED mode for offline testing.",
-          error: "Upstream market data provider unreachable.",
+            effectiveProvenance === "LIVE"
+              ? "Public read-only market data. Informational only; paper execution enforced."
+              : "Delayed public market data feed. Verify exchange prices before any real-world decision.",
         };
-      });
-
-      this.inFlight.set(cacheKey, wrapped);
-      try {
-        return await wrapped;
-      } finally {
-        this.inFlight.delete(cacheKey);
+        this.pruneCache(now);
+        this.cache.set(cacheKey, { result, expiresAt: now + this.cacheTtlMs });
+        this.recordSuccess(performance.now() - started, "HEALTHY");
+        return result;
+      } catch (err) {
+        this.recordError("PROVIDER_FETCH_FAILED", err, true);
+        return null;
       }
-    }
+    })();
 
-    // Serve stale cache explicitly labeled CACHED before declaring UNAVAILABLE
-    const stale = this.cache.get(cacheKey);
-    if (stale && stale.result.candles.length > 0) {
+    const wrapped: Promise<MarketSeriesResult> = fetchTask.then((res) => {
+      if (res) return res;
+      const staleFallback = this.cache.get(cacheKey);
+      if (staleFallback && staleFallback.result.candles.length > 0) {
+        this.recordSuccess(performance.now() - started, "DEGRADED");
+        return {
+          ...staleFallback.result,
+          provenance: "CACHED",
+          disclaimer: "Upstream feed unreachable; returning stale CACHED market data.",
+        };
+      }
       this.recordSuccess(performance.now() - started, "DEGRADED");
       return {
-        ...stale.result,
-        provenance: "CACHED",
-        disclaimer: "Upstream feed unreachable; returning stale CACHED market data.",
+        symbol: instrument.symbol,
+        marketClass: instrument.marketClass,
+        timeframe,
+        source: "multi-provider-router",
+        provenance: "UNAVAILABLE",
+        candles: [],
+        quality: validateAndNormalizeCandles([], timeframe, now).quality,
+        fetchedAt: now,
+        disclaimer:
+          "Live/delayed public market feed is currently unavailable in this environment. Switch explicitly to SIMULATED mode for offline testing.",
+        error: "Upstream market data provider unreachable.",
       };
-    }
+    });
 
-    // Never fabricate live prices. Explicitly report UNAVAILABLE.
-    this.recordSuccess(performance.now() - started, "DEGRADED");
-    return {
-      symbol: instrument.symbol,
-      marketClass: instrument.marketClass,
-      timeframe,
-      source: "none",
-      provenance: "UNAVAILABLE",
-      candles: [],
-      quality: validateAndNormalizeCandles([], timeframe, now).quality,
-      fetchedAt: now,
-      disclaimer:
-        "Live/delayed public market feed is currently unavailable in this environment. Switch explicitly to SIMULATED mode for offline testing.",
-      error: "Upstream market data provider unreachable.",
-    };
+    this.inFlight.set(cacheKey, wrapped);
+    try {
+      return await wrapped;
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
   }
 
   protected getMetrics() {
+    const tel = this.globalRouter.getAllTelemetry();
+    const statusOf = (id: string) => {
+      const t = tel.find((x) => x.providerId === id);
+      if (!t) return "UNKNOWN";
+      if (!t.enabled) return "DISABLED";
+      if (!t.configured) return "NOT_CONFIGURED";
+      if (t.circuitState === "OPEN") return "CIRCUIT_OPEN";
+      return this.lastProviderStatus[id] ?? (t.lastSuccessAt ? "OK" : "READY");
+    };
     return {
       instruments: OMNIVERSE_INSTRUMENTS.length,
-      providers: this.providers.length,
+      providers: tel.length,
       cacheEntries: this.cache.size,
       cacheHits: this.cacheHits,
       cacheMisses: this.cacheMisses,
@@ -1016,8 +1252,12 @@ export class OmniDataEngine extends BaseOmniverseEngine {
       requestsLastMinute: this.requestTimestamps.length,
       rateLimitPerMinute: this.maxRequestsPerMinute,
       rateLimitedCount: this.rateLimitedCount,
-      binanceStatus: this.lastProviderStatus["binance-public-rest"] ?? "UNKNOWN",
-      yahooStatus: this.lastProviderStatus["yahoo-public-chart"] ?? "UNKNOWN",
+      alphaVantageStatus: statusOf("alphavantage"),
+      twelveDataStatus: statusOf("twelvedata"),
+      coinGeckoStatus: statusOf("coingecko"),
+      binanceStatus: this.lastProviderStatus["binance"] ?? statusOf("binance"),
+      yahooStatus: this.lastProviderStatus["yahoo"] ?? statusOf("yahoo"),
+      upstoxStatus: statusOf("upstox"),
     };
   }
 }

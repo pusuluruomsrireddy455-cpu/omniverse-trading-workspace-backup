@@ -32,7 +32,7 @@ const VALID_STRATEGIES: StrategyId[] = [
   "DUAL_FACTOR_VOL",
   "VOL_CONFIRMED_EMA_ATR",
 ];
-const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"];
+const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX", "COMMODITIES"];
 
 function asPlainObject(val: unknown): Record<string, unknown> {
   return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
