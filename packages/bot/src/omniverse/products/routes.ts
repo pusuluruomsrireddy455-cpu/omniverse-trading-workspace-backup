@@ -29,7 +29,7 @@ import {
 import { QuantResearchProductService } from "./quant-research-service.js";
 
 const VALID_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
-const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"];
+const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX", "COMMODITIES"];
 const VALID_STRATEGIES: StrategyId[] = [
   "EMA_CROSSOVER",
   "RSI_MEAN_REVERSION",

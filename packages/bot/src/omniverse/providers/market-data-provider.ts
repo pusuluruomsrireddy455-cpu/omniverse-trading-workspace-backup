@@ -256,10 +256,66 @@ export const AUTHORIZED_PROVIDER_CATALOG: ProviderEvaluationEntry[] = [
     notes: "External research links only. Google Finance has no general-purpose public API; never scraped or redistributed.",
   },
   {
+    id: "ALPHAVANTAGE_FREE",
+    name: "Alpha Vantage (Priority #1 Free Tier)",
+    category: "PUBLIC_DELAYED",
+    markets: ["INTL_EQUITIES", "FOREX", "COMMODITIES", "CRYPTO", "BSE"],
+    delayClass: "DELAYED",
+    freePlanAvailable: true,
+    indicativePricingNote: "Free API key (25 requests/day, max 5 req/min burst)",
+    sandboxAvailable: "N/A (read-only)",
+    redistributionAllowed: "NO_INTERNAL_ONLY",
+    statusInOmniverse: "ADAPTER_READY_NOT_CONFIGURED",
+    requiredEnvVars: ["ALPHAVANTAGE_API_KEY"],
+    notes: "First-priority global equity, FX & commodity adapter when ALPHAVANTAGE_API_KEY is configured.",
+  },
+  {
+    id: "TWELVEDATA_FREE",
+    name: "Twelve Data (Basic Free Tier)",
+    category: "PUBLIC_DELAYED",
+    markets: ["INTL_EQUITIES", "FOREX", "COMMODITIES", "CRYPTO", "NSE", "BSE"],
+    delayClass: "DELAYED",
+    freePlanAvailable: true,
+    indicativePricingNote: "Free Basic API key (800 credits/day, 8 credits/min)",
+    sandboxAvailable: "N/A (read-only)",
+    redistributionAllowed: "NO_INTERNAL_ONLY",
+    statusInOmniverse: "ADAPTER_READY_NOT_CONFIGURED",
+    requiredEnvVars: ["TWELVEDATA_API_KEY"],
+    notes: "Secondary multi-asset adapter using Authorization header credentials.",
+  },
+  {
+    id: "COINGECKO_FREE",
+    name: "CoinGecko API v3 (Public / Demo)",
+    category: "PUBLIC_DELAYED",
+    markets: ["CRYPTO"],
+    delayClass: "LIVE",
+    freePlanAvailable: true,
+    indicativePricingNote: "Free public / Demo tier (10–30 calls/min, 10,000 calls/month)",
+    sandboxAvailable: "N/A (read-only)",
+    redistributionAllowed: "NO_INTERNAL_ONLY",
+    statusInOmniverse: "ACTIVE_DELAYED",
+    requiredEnvVars: ["COINGECKO_API_KEY"],
+    notes: "Provides 24/7 crypto quotes, market cap, 24h liquidity volume, and OHLC candles (keyless or Demo key).",
+  },
+  {
+    id: "BINANCE_PUBLIC",
+    name: "Binance Public Market Data (Keyless)",
+    category: "PUBLIC_DELAYED",
+    markets: ["CRYPTO"],
+    delayClass: "LIVE",
+    freePlanAvailable: true,
+    indicativePricingNote: "Free public REST (no API key; regional HTTP 451 falls back to CoinGecko)",
+    sandboxAvailable: "N/A (read-only)",
+    redistributionAllowed: "NO_INTERNAL_ONLY",
+    statusInOmniverse: "ACTIVE_DELAYED",
+    requiredEnvVars: [],
+    notes: "Keyless 24/7 spot klines & 24hr ticker; automatic circuit-breaker fallback to CoinGecko.",
+  },
+  {
     id: "OFFLINE_SIMULATOR",
     name: "OMNIVERSE Deterministic Simulator",
     category: "OFFLINE_SIM",
-    markets: ["NSE", "BSE", "INTL_EQUITIES", "CRYPTO", "FOREX"],
+    markets: ["NSE", "BSE", "INTL_EQUITIES", "CRYPTO", "FOREX", "COMMODITIES"],
     delayClass: "SIMULATED",
     freePlanAvailable: true,
     indicativePricingNote: "Built-in offline research & QA simulator",
@@ -278,7 +334,7 @@ export const AUTHORIZED_PROVIDER_CATALOG: ProviderEvaluationEntry[] = [
  */
 export class OmniDataProviderAdapter implements MarketDataProvider {
   readonly providerName = "OMNIVERSE_COMPOSITE_DATA_ADAPTER";
-  readonly supportedMarkets: MarketClass[] = ["NSE_BSE", "INTL_EQUITIES", "CRYPTO", "FOREX"];
+  readonly supportedMarkets: MarketClass[] = ["NSE_BSE", "INTL_EQUITIES", "CRYPTO", "FOREX", "COMMODITIES"];
 
   constructor(private readonly dataEngine: OmniDataEngine) {}
 

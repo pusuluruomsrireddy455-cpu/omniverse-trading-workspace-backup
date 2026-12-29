@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>OMNIVERSE BOARDROOM LIVE — Video Meeting</title>
+    <meta name="theme-color" content="#0b0c0e" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="stylesheet" href="/boardroom-meeting.css" />
+  </head>
+  <body style="margin:0;background:#0b0c0e;color:#f2f4f5;">
+    <div id="meet-mount"></div>
+    <script type="module">
+      import { launchBoardroomZoomSession } from "/boardroom-meeting.js";
+
+      const url = new URL(window.location.href);
+      const room = (url.searchParams.get("room") || url.searchParams.get("meetingId") || "").trim().toUpperCase();
+      let token = "";
+
+      if (window.location.hash) {
+        const hp = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        token = (hp.get("token") || hp.get("invite") || "").trim();
+      }
+      // If an invite token was accidentally placed in the query string, move it to #hash immediately
+      // so it is never leaked via HTTP Referer headers.
+      if (!token && url.searchParams.get("token")) {
+        token = url.searchParams.get("token").trim();
+        url.searchParams.delete("token");
+        window.history.replaceState(null, "", `${url.pathname}${url.search}#token=${encodeURIComponent(token)}`);
+      }
+
+      launchBoardroomZoomSession({
+        mountEl: document.getElementById("meet-mount"),
+        standalone: true,
+        prejoin: true,
+        meetingId: room,
+        inviteToken: token,
+      });
+    </script>
+  </body>
+</html>

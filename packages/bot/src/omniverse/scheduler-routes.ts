@@ -171,4 +171,17 @@ export function registerSchedulerAndAlertRoutes(fastify: FastifyInstance, adminA
     if (!requireAdmin(adminAuth, req, reply)) return;
     return { ok: true, acknowledgedCount: registry.scheduler.acknowledgeAllAlerts() };
   });
+
+  fastify.get("/api/omniverse/scheduler/dead-letters", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    return { ok: true, deadLetters: registry.scheduler.listDeadLetters() };
+  });
+
+  fastify.post("/api/omniverse/scheduler/dead-letters/:id/resolve", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const id = String((req.params as { id?: string }).id ?? "");
+    const ok = registry.scheduler.resolveDeadLetter(id);
+    if (!ok) return reply.status(404).send({ ok: false, error: "Dead-letter job not found." });
+    return { ok: true };
+  });
 }

@@ -581,6 +581,15 @@ export class AutonomousPipelineController {
       );
     }
 
+    if (registry.tradingMode?.isNewOrdersPaused()) {
+      return makeRecord(
+        "ADVISORY_ONLY_PAUSED",
+        provenance,
+        `Found a virtual ${actionableSide} candidate for ${symbol}, but new order placement is paused (position monitoring remains active).`,
+        null,
+      );
+    }
+
     const t7 = performance.now();
     const orderRes = await registry.indiaPaper.submitOrder({
       portfolioId: "india-paper",

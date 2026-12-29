@@ -261,3 +261,166 @@ model PaperOrder {
   fee                Float    @default(0)
   createdAt          DateTime @default(now())
 }
+
+// ============================================================================
+// OMNIVERSE GLOBAL MARKET INTELLIGENCE MODELS (Additive, Non-Destructive)
+// ============================================================================
+
+model MarketInstrument {
+  instrumentId   String   @id
+  symbol         String   @unique
+  displayName    String
+  assetClass     String
+  exchange       String
+  currency       String
+  baseCurrency   String
+  providerSymbol String
+  tickSize       Float
+  minQty         Float
+  tradable       Boolean  @default(true)
+  timezone       String   @default("UTC")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([assetClass, exchange])
+}
+
+model MarketProviderRecord {
+  providerId        String   @id
+  displayName       String
+  tier              String   @default("FREE")
+  enabled           Boolean  @default(true)
+  configured        Boolean  @default(false)
+  minuteQuotaLimit  Int?
+  dailyQuotaLimit   Int?
+  monthlyQuotaLimit Int?
+  priority          Int      @default(50)
+  updatedAt         DateTime @updatedAt
+}
+
+model MarketQuoteRecord {
+  id               Int      @id @default(autoincrement())
+  instrumentId     String
+  symbol           String
+  assetClass       String
+  exchange         String
+  price            Float
+  currency         String
+  volume           Float?
+  marketCap        Float?
+  eventTimestamp   DateTime?
+  retrievedAt      DateTime @default(now())
+  provider         String
+  dataSource       String
+  classification   String
+  validationStatus String
+  qualityScore     Int      @default(100)
+  issuesJson       String   @default("[]")
+
+  @@index([symbol, retrievedAt])
+  @@index([provider, retrievedAt])
+}
+
+model HistoricalCandleRecord {
+  id             Int      @id @default(autoincrement())
+  instrumentId   String
+  symbol         String
+  timeframe      String
+  timestamp      DateTime
+  open           Float
+  high           Float
+  low            Float
+  close          Float
+  volume         Float
+  currency       String
+  provider       String
+  classification String
+  retrievedAt    DateTime @default(now())
+
+  @@unique([symbol, timeframe, timestamp, provider])
+  @@index([symbol, timeframe, timestamp])
+}
+
+model ProviderApiUsage {
+  id             Int      @id @default(autoincrement())
+  providerId     String
+  periodType     String // "DAILY" | "MONTHLY"
+  periodKey      String // "YYYY-MM-DD" | "YYYY-MM"
+  requestCount   Int      @default(0)
+  cachedCount    Int      @default(0)
+  throttledCount Int      @default(0)
+  errorCount     Int      @default(0)
+  quotaLimit     Int?
+  updatedAt      DateTime @updatedAt
+
+  @@unique([providerId, periodType, periodKey])
+  @@index([providerId, periodKey])
+}
+
+model ProviderHealthLog {
+  id                  Int      @id @default(autoincrement())
+  providerId          String
+  status              String
+  circuitState        String
+  latencyMs           Float?
+  consecutiveFailures Int      @default(0)
+  errorClass          String?
+  message             String?
+  checkedAt           DateTime @default(now())
+
+  @@index([providerId, checkedAt])
+}
+
+model DataQualityEvent {
+  id         Int      @id @default(autoincrement())
+  symbol     String
+  provider   String
+  eventType  String
+  severity   String
+  details    String
+  detectedAt DateTime @default(now())
+
+  @@index([symbol, detectedAt])
+  @@index([eventType, detectedAt])
+}
+
+model MarketScanResultRecord {
+  id             Int      @id @default(autoincrement())
+  scanId         String
+  symbol         String
+  assetClass     String
+  exchange       String
+  marketStatus   String
+  price          Float
+  currency       String
+  changePct      Float?
+  volatilityPct  Float?
+  volumeRatio    Float?
+  trend          String?
+  unusualVolume  Boolean  @default(false)
+  provider       String
+  classification String
+  scannedAt      DateTime @default(now())
+
+  @@index([symbol, scannedAt])
+  @@index([scannedAt])
+}
+
+model HistoricalStrategyResult {
+  id               Int      @id @default(autoincrement())
+  runId            String   @unique
+  strategyId       String
+  symbol           String
+  timeframe        String
+  provider         String
+  netReturnPct     Float
+  maxDrawdownPct   Float
+  sharpeRatio      Float
+  winRatePct       Float
+  tradeCount       Int
+  validationStatus String
+  metricsJson      String
+  createdAt        DateTime @default(now())
+
+  @@index([strategyId, symbol, createdAt])
+}

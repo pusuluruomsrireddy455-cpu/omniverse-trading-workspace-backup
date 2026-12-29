@@ -1,0 +1,21 @@
+# OMNIVERSE BOARDROOM LIVE — coturn (TURN REST API / static-auth-secret) example config
+# Compatible with packages/bot/src/omniverse/boardroom/livekit-sfu.ts buildIceServers().
+# Replace placeholders before public internet deployment. Never commit real secrets.
+
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+use-auth-secret
+static-auth-secret=REPLACE_WITH_TURN_SHARED_SECRET_FROM_ENV
+realm=meet.your-domain.example
+min-port=49160
+max-port=49200
+no-multicast-peers
+no-cli
+no-tlsv1
+no-tlsv1_1
+# Block private-LAN relay SSRF on public TURN deployments:
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255

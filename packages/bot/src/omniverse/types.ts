@@ -20,7 +20,7 @@ export type EngineHealthStatus = "HEALTHY" | "DEGRADED" | "OFFLINE" | "SIMULATED
 
 export type DataProvenance = "LIVE" | "DELAYED" | "HISTORICAL" | "CACHED" | "SIMULATED" | "UNAVAILABLE";
 
-export type MarketClass = "CRYPTO" | "NSE_BSE" | "INTL_EQUITIES" | "FOREX";
+export type MarketClass = "CRYPTO" | "NSE_BSE" | "INTL_EQUITIES" | "FOREX" | "COMMODITIES";
 
 export type MarketSessionState = "PRE_OPEN" | "OPEN" | "POST_CLOSE" | "CLOSED" | "UNKNOWN";
 
@@ -44,12 +44,21 @@ export interface Instrument {
   displayName: string;
   marketClass: MarketClass;
   venue: string;
-  exchange?: "NSE" | "BSE" | "CRYPTO" | "NASDAQ" | "NYSE_ARCA" | "FX";
-  segment?: "INDEX" | "EQUITY" | "ETF" | "SPOT" | "FOREX";
+  exchange?: "NSE" | "BSE" | "CRYPTO" | "NASDAQ" | "NYSE" | "NYSE_ARCA" | "LSE" | "XETRA" | "TSE" | "FX" | "COMMODITY";
+  segment?: "INDEX" | "EQUITY" | "ETF" | "SPOT" | "FOREX" | "COMMODITY";
+  region?: "INDIA" | "US" | "UK" | "EUROPE" | "ASIA" | "GLOBAL";
+  timezone?: string;
   tradingsymbol?: string;
   baseCurrency: string;
   quoteCurrency: string;
   providerSymbol: string;
+  providerMappings?: {
+    alphaVantage?: string;
+    twelveData?: string;
+    coingeckoId?: string;
+    binance?: string;
+    yahoo?: string;
+  };
   minQty: number;
   qtyStep?: number;
   lotSize?: number;
@@ -564,6 +573,7 @@ export interface PersistedOmniverseState {
   indiaPortfolios?: Record<string, unknown>;
   indiaWatchlist?: string[];
   boardroom?: unknown;
+  boardroomLiveHistory?: unknown;
   autonomousPipeline?: unknown;
   marketScheduler?: unknown;
 }

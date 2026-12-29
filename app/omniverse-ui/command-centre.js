@@ -115,18 +115,20 @@ function outcomeBadge(outcome) {
 
 export async function loadCommandCentreData(state, api) {
   const period = state.ccReportPeriod || "daily";
-  const [pipeStatus, decisionsRes, reportRes, schedRes, alertsRes] = await Promise.all([
+  const [pipeStatus, decisionsRes, reportRes, schedRes, alertsRes, tmRes] = await Promise.all([
     api("/api/omniverse/pipeline/status").catch(() => null),
     api("/api/omniverse/pipeline/decisions?limit=10").catch(() => ({ decisions: [] })),
     api(`/api/omniverse/reports/summary?period=${encodeURIComponent(period)}`).catch(() => null),
     api("/api/omniverse/scheduler/status").catch(() => null),
     api("/api/omniverse/alerts?limit=5").catch(() => ({ alerts: [] })),
+    api("/api/omniverse/trading-mode/status").catch(() => null),
   ]);
   state.pipelineStatus = pipeStatus;
   state.pipelineDecisions = decisionsRes?.decisions || [];
   state.ccReport = reportRes?.report || null;
   state.schedulerStatus = schedRes;
   state.ccAlerts = alertsRes?.alerts || [];
+  state.tradingModeStatus = tmRes;
 }
 
 export function renderCommandCentreView(state) {
@@ -222,6 +224,14 @@ export function renderCommandCentreView(state) {
             <span class="cc-pill ${state.adminAuthenticated ? "emerald" : "crimson"}">
               <span class="cc-pill-lbl">Owner Auth</span>
               <strong>${state.adminAuthenticated ? "AUTHORIZED" : "LOCKED"}</strong>
+            </span>
+            <span class="cc-pill amber">
+              <span class="cc-pill-lbl">Live Mode</span>
+              <strong>${esc(state.tradingModeStatus?.live?.liveStatusLabel || "BROKER NOT CONNECTED")}</strong>
+            </span>
+            <span class="cc-pill cyan">
+              <span class="cc-pill-lbl">State</span>
+              <strong>${esc(state.tradingModeStatus?.operationalState || "SCHEDULER_PAUSED")}</strong>
             </span>
           </div>
         </div>

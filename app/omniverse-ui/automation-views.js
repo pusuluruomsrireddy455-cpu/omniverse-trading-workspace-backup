@@ -362,7 +362,10 @@ export function renderAutomationView(state) {
           </select>
           <span class="muted" style="font-size:11.5px;">
             Lock: <strong>${s?.lock?.locked ? `LOCKED (${esc(s.lock.scanId)})` : "FREE"}</strong> ·
-            Active Run: <strong>${s?.activeRunId ? esc(s.activeRunId) : "None"}</strong>
+            Active Run: <strong>${s?.activeRunId ? esc(s.activeRunId) : "None"}</strong> ·
+            Worker: <strong>${esc(s?.workerState || status)}</strong> ·
+            Heartbeat: <strong>${esc(fmtIst(s?.lastHeartbeatAt))}</strong> ·
+            Dead-Letter Queue: <strong>${s?.deadLetterCount ?? 0}</strong>
           </span>
         </div>
 

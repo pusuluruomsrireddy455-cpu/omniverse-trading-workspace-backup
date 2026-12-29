@@ -5,6 +5,9 @@ import type { PersistedBoardroomState } from "./boardroom/types.js";
 import { BrokerConnectionManager } from "./brokers/manager.js";
 import { IndiaPaperPortfolioManager, type IndiaPaperPortfolioState } from "./india-paper.js";
 import { MarketSchedulerService, type PersistedSchedulerState } from "./market-scheduler.js";
+import { TradingModeGateService } from "./trading-mode/trading-mode-gate.js";
+import { BrokerApiVaultService } from "./vault/broker-api-vault.js";
+import { BoardroomLiveManager } from "./boardroom/live-room.js";
 import { PaperAutomationController } from "./paper-automation.js";
 import { getPersistenceStatus, loadOmniverseState, saveOmniverseState } from "./persistence.js";
 import { OmniDataEngine } from "./omni-data.js";
@@ -32,6 +35,9 @@ export class OmniverseRegistry {
   readonly boardroom: BoardroomManager;
   readonly pipeline: AutonomousPipelineController;
   readonly scheduler: MarketSchedulerService;
+  readonly tradingMode: TradingModeGateService;
+  readonly apiVault: BrokerApiVaultService;
+  readonly boardroomLive: BoardroomLiveManager;
 
   private indiaWatchlist: string[] = ["NIFTY50", "BANKNIFTY", "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "NIFTYBEES.NS"];
   private engines: EngineContract[];
@@ -64,6 +70,9 @@ export class OmniverseRegistry {
     this.boardroom = new BoardroomManager(persistImmediate);
     this.pipeline = new AutonomousPipelineController(persistImmediate);
     this.scheduler = new MarketSchedulerService(persistImmediate);
+    this.tradingMode = new TradingModeGateService();
+    this.apiVault = new BrokerApiVaultService();
+    this.boardroomLive = new BoardroomLiveManager(scheduleSave);
 
     this.engines = [
       this.data,
@@ -138,6 +147,9 @@ export class OmniverseRegistry {
     if (saved.boardroom) {
       this.boardroom.hydrate(saved.boardroom as Partial<PersistedBoardroomState>);
     }
+    if (saved.boardroomLiveHistory) {
+      this.boardroomLive.hydrate(saved.boardroomLiveHistory);
+    }
     if (saved.autonomousPipeline) {
       this.pipeline.hydrate(saved.autonomousPipeline as Partial<PersistedPipelineState>);
     }
@@ -166,6 +178,7 @@ export class OmniverseRegistry {
       indiaPortfolios: this.indiaPaper?.exportState(),
       indiaWatchlist: this.indiaWatchlist,
       boardroom: this.boardroom?.exportState(),
+      boardroomLiveHistory: this.boardroomLive?.exportState(),
       autonomousPipeline: this.pipeline?.exportState(),
       marketScheduler: this.scheduler?.exportState(),
     });
@@ -189,6 +202,7 @@ export class OmniverseRegistry {
       this.saveTimer = null;
     }
     this.scheduler.shutdown();
+    void this.data.globalRouter.store.disconnect();
   }
 
   private schedulePersist() {

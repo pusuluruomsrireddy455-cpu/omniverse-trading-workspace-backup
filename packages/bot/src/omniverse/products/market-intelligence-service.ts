@@ -56,7 +56,7 @@ export class MarketIntelligenceProductService {
       product: { id: this.definition.id, code: this.definition.code, version: this.definition.version },
       instruments: paged.items,
       pagination: paged.pagination,
-      supportedMarketClasses: ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX"] as MarketClass[],
+      supportedMarketClasses: ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOREX", "COMMODITIES"] as MarketClass[],
       disclaimer:
         "Catalog metadata only. Live or delayed feed availability depends on external read-only public providers; SIMULATED mode is strictly synthetic.",
       generatedAt: Date.now(),

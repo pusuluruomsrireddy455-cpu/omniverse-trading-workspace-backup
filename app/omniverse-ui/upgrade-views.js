@@ -62,8 +62,14 @@ export async function loadUpgradeViewData(view, api, state) {
     state.indiaQuote = quoteRes.quote;
     state.indiaChartData = chartRes;
   } else if (view === "brokers") {
-    state.brokerCatalog = await api("/api/omniverse/brokers/catalog");
-    state.brokerStatus = await api("/api/omniverse/brokers/status").catch(() => null);
+    const [cat, st, tm] = await Promise.all([
+      api("/api/omniverse/brokers/catalog"),
+      api("/api/omniverse/brokers/status").catch(() => null),
+      api("/api/omniverse/trading-mode/status").catch(() => null),
+    ]);
+    state.brokerCatalog = cat;
+    state.brokerStatus = st;
+    state.tradingModeStatus = tm;
   } else if (view === "portfolio") {
     const [ov, pfRes, autoRes] = await Promise.all([
       api("/api/omniverse/india/overview").catch(() => state.indiaOverview),
@@ -283,6 +289,57 @@ export function renderBrokersView(state) {
       <strong>Security Architecture:</strong> ${esc(cat?.securityNotice || "")}
       ${vault ? ` Vault: <code>${esc(vault.encryptedAlgorithm)}</code> — ${esc(vault.note)}` : ""}
     </div>
+
+    ${(() => {
+      const tm = state.tradingModeStatus;
+      const gates = tm?.live?.gates || [];
+      const liveLabel = tm?.live?.liveStatusLabel || "BROKER NOT CONNECTED";
+      const opState = tm?.operationalState || "SCHEDULER_PAUSED";
+      const paused = Boolean(tm?.newOrdersPaused);
+      return `
+        <section class="panel" style="margin-bottom:16px;border-color:rgba(201,148,42,0.45);">
+          <div class="panel-head" style="flex-wrap:wrap;gap:8px;">
+            <div>
+              <h2 class="panel-title">Live-Trading Mode Readiness (Upstox Architecture)</h2>
+              <p class="muted" style="margin:3px 0 0;font-size:12px;">
+                Operational State: <strong class="cyan mono">${esc(opState)}</strong> ·
+                Paper Mode: <strong class="emerald">ACTIVE (₹10,00,000.00 Virtual)</strong> ·
+                Live Mode: <strong class="amber">${esc(liveLabel)}</strong>
+              </p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" type="button" id="tm-toggle-orders-btn">
+                ${paused ? "Resume New Orders" : "Disable New Orders (Keep Monitoring)"}
+              </button>
+              <button class="btn btn-danger btn-sm" type="button" id="tm-emergency-stop-btn">Emergency Stop</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin-top:10px;">
+            <table class="data-table">
+              <thead><tr><th>Activation Gate</th><th>Status</th><th>Detail</th></tr></thead>
+              <tbody>
+                ${
+                  gates.length === 0
+                    ? `<tr><td colspan="3" class="muted">Sign in to inspect the 8 live-mode activation gates.</td></tr>`
+                    : gates
+                        .map(
+                          (g) => `<tr>
+                            <td><strong>${esc(g.label)}</strong></td>
+                            <td><span class="badge ${g.passed ? "emerald" : "red"}">${g.passed ? "PASS" : "LOCKED"}</span></td>
+                            <td class="muted" style="font-size:11.5px;">${esc(g.detail)}</td>
+                          </tr>`,
+                        )
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" type="button" id="tm-attempt-live-btn">Verify Live Activation Gate</button>
+            <span class="muted" style="font-size:11px;">Live mode cannot activate automatically. All 8 gates must pass and PAPER_TRADING_ONLY=true keeps real-money routing locked.</span>
+          </div>
+        </section>`;
+    })()}
 
     <div class="grid-equal" style="grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;">
       ${(cat?.brokers || [])
@@ -711,6 +768,46 @@ export function bindUpgradeViewEvents({ api, state, navigate, renderCurrentView,
       }
     }),
   );
+
+  // Live-Mode Gate & Monitoring-Only Controls
+  document.getElementById("tm-toggle-orders-btn")?.addEventListener("click", async () => {
+    const currentlyPaused = Boolean(state.tradingModeStatus?.newOrdersPaused);
+    try {
+      await api("/api/omniverse/trading-mode/new-orders-toggle", {
+        method: "POST",
+        body: JSON.stringify({ paused: !currentlyPaused }),
+      });
+      toast(!currentlyPaused ? "New orders paused; position monitoring remains active." : "New paper orders resumed.", "info");
+      await navigate("brokers");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  document.getElementById("tm-emergency-stop-btn")?.addEventListener("click", async () => {
+    if (!window.confirm("Engage Global Emergency Stop? All new orders will stop, scheduler will pause, and position monitoring remains active.")) return;
+    try {
+      const res = await api("/api/omniverse/trading-mode/emergency-stop", {
+        method: "POST",
+        body: JSON.stringify({ reason: "Owner triggered emergency stop from Brokers console" }),
+      });
+      toast(res.message || "Emergency stop engaged.", "info");
+      await navigate("brokers");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  document.getElementById("tm-attempt-live-btn")?.addEventListener("click", async () => {
+    try {
+      await api("/api/omniverse/trading-mode/activate-live", {
+        method: "POST",
+        body: JSON.stringify({ ownerConfirmed: false }),
+      });
+      toast("Live activation check completed.", "info");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await navigate("brokers");
+  });
 
   // INR Portfolio
   document.getElementById("india-order-symbol")?.addEventListener("change", async (e) => {

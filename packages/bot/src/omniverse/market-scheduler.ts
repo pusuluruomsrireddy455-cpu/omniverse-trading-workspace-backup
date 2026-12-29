@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { detectGlobalMarketSession } from "./global/normalizer.js";
 import { getIndianMarketSession } from "./india-market.js";
 import type { OmniverseRegistry } from "./registry.js";
 import type { DataProvenance } from "./types.js";
@@ -73,6 +74,17 @@ export interface SchedulerConfig {
   cryptoSymbols: string[];
 }
 
+export interface DeadLetterJob {
+  id: string;
+  failedAt: number;
+  scanId: string;
+  symbol: string;
+  market: MarketGroup;
+  error: string;
+  attempts: number;
+  resolved: boolean;
+}
+
 export interface PersistedSchedulerState {
   status: SchedulerState;
   config: SchedulerConfig;
@@ -86,6 +98,9 @@ export interface PersistedSchedulerState {
   missedRunsRecovered: number;
   consecutiveFailures: number;
   backoffUntil: number | null;
+  lastHeartbeatAt?: number | null;
+  lastReconciliationAt?: number | null;
+  deadLetters?: DeadLetterJob[];
   scanHistory: ScanRunRecord[];
   alerts: SystemAlert[];
 }
@@ -149,6 +164,9 @@ export class MarketSchedulerService {
   private missedRunsRecovered = 0;
   private consecutiveFailures = 0;
   private backoffUntil: number | null = null;
+  private lastHeartbeatAt: number | null = Date.now();
+  private lastReconciliationAt: number | null = null;
+  private deadLetters: DeadLetterJob[] = [];
   private scanHistory: ScanRunRecord[] = [];
   private alerts: SystemAlert[] = [];
 
@@ -163,6 +181,8 @@ export class MarketSchedulerService {
 
   attachRegistry(registry: OmniverseRegistry) {
     this.registryRef = registry;
+    this.lastHeartbeatAt = Date.now();
+    this.lastReconciliationAt = Date.now();
     if (this.status === "RUNNING" && !this.disposed) {
       this.checkMissedRunAndArm();
     }
@@ -182,6 +202,9 @@ export class MarketSchedulerService {
       missedRunsRecovered: this.missedRunsRecovered,
       consecutiveFailures: this.consecutiveFailures,
       backoffUntil: this.backoffUntil,
+      lastHeartbeatAt: this.lastHeartbeatAt,
+      lastReconciliationAt: this.lastReconciliationAt,
+      deadLetters: this.deadLetters.slice(0, 50),
       scanHistory: this.scanHistory.slice(0, 60),
       alerts: this.alerts.slice(0, 100),
     };
@@ -205,6 +228,9 @@ export class MarketSchedulerService {
     this.missedRunsRecovered = Number.isFinite(saved.missedRunsRecovered) ? Number(saved.missedRunsRecovered) : 0;
     this.consecutiveFailures = Number.isFinite(saved.consecutiveFailures) ? Number(saved.consecutiveFailures) : 0;
     this.backoffUntil = typeof saved.backoffUntil === "number" ? saved.backoffUntil : null;
+    this.lastHeartbeatAt = typeof saved.lastHeartbeatAt === "number" ? saved.lastHeartbeatAt : Date.now();
+    this.lastReconciliationAt = typeof saved.lastReconciliationAt === "number" ? saved.lastReconciliationAt : null;
+    if (Array.isArray(saved.deadLetters)) this.deadLetters = saved.deadLetters.slice(0, 50);
     if (Array.isArray(saved.scanHistory)) this.scanHistory = saved.scanHistory.slice(0, 60);
     if (Array.isArray(saved.alerts)) this.alerts = saved.alerts.slice(0, 100);
   }
@@ -305,12 +331,26 @@ export class MarketSchedulerService {
     return count;
   }
 
+  listDeadLetters(): DeadLetterJob[] {
+    return this.deadLetters.slice(0, 50);
+  }
+
+  resolveDeadLetter(id: string): boolean {
+    const found = this.deadLetters.find((d) => d.id === id);
+    if (!found) return false;
+    found.resolved = true;
+    this.onStateChange?.();
+    return true;
+  }
+
   getStatus() {
     const nse = getIndianMarketSession("NSE");
     const bse = getIndianMarketSession("BSE");
     const lockInfo = this.readLockInfo();
+    this.lastHeartbeatAt = Date.now();
     return {
       status: this.status,
+      workerState: this.disposed ? "OFFLINE" : this.status,
       activeRunId: this.activeRunId,
       isRunningScanNow: this.activeRunId !== null,
       paperTradingOnly: true as const,
@@ -324,6 +364,9 @@ export class MarketSchedulerService {
         CRYPTO: "CONTINUOUS_24_7",
         GLOBAL: "CHECK_EXCHANGE_HOURS",
       },
+      lastHeartbeatAt: this.lastHeartbeatAt,
+      lastReconciliationAt: this.lastReconciliationAt,
+      deadLetterCount: this.deadLetters.filter((d) => !d.resolved).length,
       lastScanAt: this.lastScanAt,
       lastSuccessfulScanAt: this.lastSuccessfulScanAt,
       lastFailedScanAt: this.lastFailedScanAt,
@@ -586,14 +629,17 @@ export class MarketSchedulerService {
         this.lastMarketNext.CRYPTO = now + this.config.cryptoIntervalSec * 1000;
       }
       if (force || now >= this.lastMarketNext.GLOBAL) {
-        for (const sym of this.config.globalSymbols.slice(0, 1)) {
-          if (registry.data.getInstrument(sym)) {
-            jobs.push({ market: "GLOBAL", symbol: sym, marketStatus: "GLOBAL_EQUITY" });
+        for (const sym of this.config.globalSymbols.slice(0, 2)) {
+          const inst = registry.data.getInstrument(sym);
+          if (inst) {
+            const gSess = detectGlobalMarketSession(inst, now);
+            jobs.push({ market: "GLOBAL", symbol: inst.symbol, marketStatus: gSess.session });
           }
         }
         this.lastMarketNext.GLOBAL = now + this.config.globalIntervalSec * 1000;
       }
 
+      const isBackground = trigger === "SCHEDULED";
       for (const job of jobs) {
         const t0 = performance.now();
         let lastErr: string | undefined;
@@ -601,12 +647,76 @@ export class MarketSchedulerService {
         for (let attempt = 0; attempt <= this.config.maxRetries; attempt += 1) {
           try {
             const quote = await withTimeout(
-              registry.data.getVerifiedQuote(job.symbol, { mode: dataMode }),
+              registry.data.getVerifiedQuote(job.symbol, { mode: dataMode, backgroundScan: isBackground }),
               this.config.providerTimeoutMs,
               `${job.symbol} quote`,
             );
             let decisionId: string | null = null;
             let outcome = `DATA_${quote.provenance}`;
+
+            // Compute movement, volatility, unusual volume & trend internally via E3 OMNI_QUANT (0 extra API credits!)
+            if (quote.provenance !== "UNAVAILABLE" && quote.price > 0) {
+              try {
+                const inst = registry.data.getInstrument(job.symbol);
+                const series = await registry.data.getMarketSeries({
+                  symbol: job.symbol,
+                  timeframe: "1d",
+                  limit: 40,
+                  mode: dataMode,
+                  backgroundScan: isBackground,
+                });
+                if (inst && series.candles.length >= 20) {
+                  const quant = registry.quant.analyze(job.symbol, "1d", series.candles);
+                  const n = series.candles.length;
+                  const lastBar = series.candles[n - 1]!;
+                  const prevBar = series.candles[n - 2] ?? lastBar;
+                  const changePct =
+                    prevBar.close > 0 ? Math.round(((lastBar.close - prevBar.close) / prevBar.close) * 10_000) / 100 : null;
+                  const avgVol =
+                    series.candles.slice(-20).reduce((acc, b) => acc + b.volume, 0) / 20;
+                  const volumeRatio = avgVol > 0 ? Math.round((lastBar.volume / avgVol) * 100) / 100 : null;
+                  const unusualVolume = volumeRatio !== null && volumeRatio >= 1.8;
+                  const ema12 = quant.indicators.ema12[n - 1];
+                  const ema26 = quant.indicators.ema26[n - 1];
+                  const trend =
+                    ema12 != null && ema26 != null
+                      ? ema12 > ema26 * 1.002
+                        ? "UPTREND"
+                        : ema12 < ema26 * 0.998
+                          ? "DOWNTREND"
+                          : "SIDEWAYS"
+                      : "UNKNOWN";
+                  await registry.data.globalRouter.store.recordScanSignal({
+                    scanId,
+                    symbol: inst.symbol,
+                    assetClass: inst.marketClass,
+                    exchange: quote.exchange,
+                    marketStatus: quote.marketStatus,
+                    price: quote.price,
+                    currency: quote.currency,
+                    changePct,
+                    volatilityPct: quant.summary.annualizedVolatilityPct,
+                    volumeRatio,
+                    trend,
+                    unusualVolume,
+                    provider: quote.provider,
+                    classification: quote.provenance,
+                    scannedAt: Date.now(),
+                  });
+                  if (changePct !== null && Math.abs(changePct) >= 3.5) {
+                    this.emitAlert({
+                      severity: "INFO",
+                      category: "MARKET_MOVE",
+                      title: `Notable move on ${inst.symbol} (${changePct > 0 ? "+" : ""}${changePct}%)`,
+                      message: `${inst.displayName} moved ${changePct}% (${trend}${unusualVolume ? `, unusual volume ${volumeRatio}x` : ""}).`,
+                      symbol: inst.symbol,
+                    });
+                  }
+                }
+              } catch {
+                // Non-fatal analytics enrichment
+              }
+            }
 
             if (job.market === "INDIA" && quote.provenance !== "UNAVAILABLE") {
               // On scheduled runs, avoid running Indian equity strategies outside OPEN session
@@ -691,6 +801,17 @@ export class MarketSchedulerService {
             durationMs: Number((performance.now() - t0).toFixed(2)),
             error: lastErr,
           });
+          this.deadLetters.unshift({
+            id: `dlq_${crypto.randomUUID().slice(0, 8)}`,
+            failedAt: Date.now(),
+            scanId,
+            symbol: job.symbol,
+            market: job.market,
+            error: lastErr || "Unknown scan error",
+            attempts: this.config.maxRetries + 1,
+            resolved: false,
+          });
+          if (this.deadLetters.length > 50) this.deadLetters.length = 50;
           this.emitAlert({
             severity: "WARN",
             category: "SCANNER_FAILURE",

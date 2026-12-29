@@ -1,0 +1,52 @@
+# OMNIVERSE BOARDROOM LIVE — Zero-License Open-Source LiveKit SFU + coturn TURN Stack
+#
+# Usage (local development / self-hosted VM — ₹0 software cost):
+#   LIVEKIT_API_KEY=omniverse_lk_dev \
+#   LIVEKIT_API_SECRET=replace_with_32_char_random_secret_123456 \
+#   TURN_SHARED_SECRET=replace_with_32_char_turn_secret_123456 \
+#   docker compose -f deploy/docker-compose.livekit.yml up -d
+#
+# Then start OMNIVERSE TRADING with:
+#   LIVEKIT_URL=ws://127.0.0.1:7880 \
+#   LIVEKIT_API_KEY=omniverse_lk_dev \
+#   LIVEKIT_API_SECRET=replace_with_32_char_random_secret_123456 \
+#   npm run start:local
+#
+# NOTE: For internet-wide calls across different cellular/corporate networks, deploy this
+# stack on a host with a public IP + TLS (wss://) and open UDP ports 50000-50100 & 3478.
+
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-CHANGE_ME_LK_KEY}: ${LIVEKIT_API_SECRET:-CHANGE_ME_WITH_AT_LEAST_32_RANDOM_CHARS}"
+    command:
+      - "--port=7880"
+      - "--rtc.tcp_port=7881"
+      - "--rtc.port_range_start=50000"
+      - "--rtc.port_range_end=50100"
+      - "--rtc.use_external_ip=false"
+
+  coturn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    ports:
+      - "3478:3478"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--listening-port=3478"
+      - "--min-port=49160"
+      - "--max-port=49200"
+      - "--fingerprint"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SHARED_SECRET:-CHANGE_ME_TURN_STATIC_SECRET_32_CHARS}"
+      - "--realm=${TURN_REALM:-omniverse.local}"
+      - "--no-cli"

@@ -1,0 +1,61 @@
+# OMNIVERSE TRADING — Google Cloud Run Service Template (NOT DEPLOYED)
+# Requires explicit owner approval, billing account, Secret Manager secrets,
+# and optional VPC Connector + Cloud NAT reserved static IP for Upstox algo rules.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: omniverse-trading-api
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/vpc-access-egress: all-traffic
+    # Uncomment after creating VPC connector + Cloud NAT static outbound IP:
+    # run.googleapis.com/vpc-access-connector: projects/YOUR_PROJECT/locations/asia-south1/connectors/omniverse-nat-conn
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1" # Required for persistent scheduler heartbeat (billable!)
+        autoscaling.knative.dev/maxScale: "1" # Keep 1 while using SQLite/JSON; raise after PostgreSQL migration
+        run.googleapis.com/cpu-throttling: "false" # Always-allocated CPU for background scanning (billable!)
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - image: asia-south1-docker.pkg.dev/YOUR_PROJECT/omniverse/trading-api:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "3000"
+            - name: PAPER_TRADING_ONLY
+              value: "true" # Change only after separate regulatory & broker approval
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: omniverse-admin-password
+                  key: latest
+            - name: BROKER_VAULT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: omniverse-broker-vault-secret
+                  key: latest
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /api/omniverse/health
+              port: 3000
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/omniverse/health
+              port: 3000
+            periodSeconds: 30
+            failureThreshold: 3
