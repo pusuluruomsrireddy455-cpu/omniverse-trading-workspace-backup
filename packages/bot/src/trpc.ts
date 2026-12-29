@@ -28,11 +28,8 @@ export const createContext = ({ req }: CreateFastifyContextOptions): Context => 
     };
   }
 
-  const header = req.headers.authorization;
-  const authHeader = Array.isArray(header) ? header[0] : header;
   const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
-
-  if (adminAuth.verify(authHeader, clientKey)) {
+  if (adminAuth.verifyRequest(req.headers, clientKey).authenticated) {
     return adminCtx;
   }
 

@@ -286,10 +286,8 @@ export function requireProductAccountAccess(
     );
     return null;
   }
-  const header = req.headers.authorization;
-  const authHeader = Array.isArray(header) ? header[0] : header;
   const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
-  if (!adminAuth.verify(authHeader, clientKey)) {
+  if (!adminAuth.verifyRequest(req.headers, clientKey).authenticated) {
     sendProductError(
       reply,
       401,

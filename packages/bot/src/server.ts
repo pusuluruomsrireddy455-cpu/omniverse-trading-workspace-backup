@@ -8,6 +8,8 @@ import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import { appRouter } from "@opentrader/trpc";
 import { adminAuth, createContext } from "./trpc.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
+import { registerOmniverseUpgradeRoutes } from "./omniverse/upgrade-routes.js";
+import { registerBoardroomRoutes } from "./omniverse/boardroom/routes.js";
 import { registerOmniverseV1Routes } from "./omniverse/products/routes.js";
 import { getCorrelationId } from "./omniverse/products/product-registry.js";
 import { getHealthMonitor } from "./omniverse/ops/health-monitor.js";
@@ -57,7 +59,11 @@ export const createServer = (params: CreateServerOptions) => {
     bodyLimit: 256 * 1024, // 256 KiB explicit request size cap
   });
   const legacyStaticDir = path.resolve(__dirname, params.frontendDistPath);
-  const omniverseUiDir = path.resolve(__dirname, "../omniverse-ui");
+  const bundledOmniverseUiDir = path.resolve(__dirname, "../omniverse-ui");
+  const workspaceOmniverseUiDir = path.resolve(__dirname, "../../../../app/omniverse-ui");
+  const omniverseUiDir = fs.existsSync(path.join(bundledOmniverseUiDir, "index.html"))
+    ? bundledOmniverseUiDir
+    : workspaceOmniverseUiDir;
   const aiStudioAssetsDir = path.resolve(__dirname, "../../public/assets/aistudio");
   const hasOmniverseUi = fs.existsSync(path.join(omniverseUiDir, "index.html"));
   const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
@@ -65,12 +71,15 @@ export const createServer = (params: CreateServerOptions) => {
   const opsConfig = loadAndValidateOpsConfig();
   const opsLogger = getOpsLogger();
   const healthMonitor = getHealthMonitor();
+  const effectiveWarnings = adminAuth.enabled
+    ? opsConfig.warnings.filter((w) => !w.includes("ADMIN_PASSWORD is not set"))
+    : opsConfig.warnings;
 
   opsLogger.log({
-    level: opsConfig.warnings.length > 0 ? "WARN" : "INFO",
+    level: effectiveWarnings.length > 0 ? "WARN" : "INFO",
     category: "SYSTEM",
     event: "SERVER_BOOT_CONFIG",
-    message: `Initialized Omniverse server config (paperTradingOnly=true, authConfigured=${opsConfig.adminAuthConfigured}, warnings=${opsConfig.warnings.length}).`,
+    message: `Initialized Omniverse server config (paperTradingOnly=true, authConfigured=${adminAuth.enabled}, warnings=${effectiveWarnings.length}).`,
   });
 
   // Assign correlation IDs and block traversal, multi-encoding bypasses, unapproved assets, or sensitive paths
@@ -86,11 +95,17 @@ export const createServer = (params: CreateServerOptions) => {
       return reply.status(403).send({ error: "Forbidden" });
     }
 
+    const isApiRoute = rawPathOnly.startsWith("/api/");
     let decodedUrl = rawUrl;
     try {
       for (let pass = 0; pass < 4; pass += 1) {
         const next = decodeURIComponent(decodedUrl);
-        if (next.includes("..") || next.includes("\\") || next.includes("\0") || BLOCKED_PATH_PATTERN.test(next)) {
+        if (
+          next.includes("..") ||
+          next.includes("\\") ||
+          next.includes("\0") ||
+          (!isApiRoute && BLOCKED_PATH_PATTERN.test(next))
+        ) {
           return reply.status(403).send({ error: "Forbidden" });
         }
         if (next === decodedUrl) break;
@@ -110,7 +125,7 @@ export const createServer = (params: CreateServerOptions) => {
       decodedUrl.includes("..") ||
       decodedUrl.includes("\\") ||
       decodedUrl.includes("\0") ||
-      BLOCKED_PATH_PATTERN.test(decodedUrl)
+      (!isApiRoute && BLOCKED_PATH_PATTERN.test(decodedUrl))
     ) {
       return reply.status(403).send({ error: "Forbidden" });
     }
@@ -201,6 +216,12 @@ export const createServer = (params: CreateServerOptions) => {
 
   // Register Omniverse 8-engine REST API routes (backward-compatible)
   registerOmniverseRoutes(fastify, adminAuth);
+
+  // Register Indian Markets, Broker Connection Centre, INR Paper Portfolios & Paper Automation routes
+  registerOmniverseUpgradeRoutes(fastify, adminAuth);
+
+  // Register OMNIVERSE BOARDROOM (Intelligence & Governance Chamber) routes
+  registerBoardroomRoutes(fastify, adminAuth);
 
   // Register versioned Stage G fintech product APIs and Stage H operational APIs
   registerOmniverseV1Routes(fastify, adminAuth);

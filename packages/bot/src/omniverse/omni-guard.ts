@@ -99,6 +99,14 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
       clamp(patch.maxPositionExposurePct, 1, 100, this.limits.maxPositionExposurePct),
     );
 
+    const allowedSymbols = Array.isArray(patch.allowedSymbols)
+      ? Array.from(new Set(patch.allowedSymbols.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim().toUpperCase().slice(0, 24))))
+      : this.limits.allowedSymbols;
+    const maxQuoteAgeMs =
+      patch.maxQuoteAgeMs !== undefined
+        ? clamp(patch.maxQuoteAgeMs, 5_000, 3_600_000, this.limits.maxQuoteAgeMs ?? 180_000)
+        : this.limits.maxQuoteAgeMs;
+
     return {
       maxPositionExposurePct,
       maxPortfolioExposurePct,
@@ -107,6 +115,8 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
       maxDrawdownPct: clamp(patch.maxDrawdownPct, 1, 80, this.limits.maxDrawdownPct),
       duplicateWindowMs: clamp(patch.duplicateWindowMs, 500, 60_000, this.limits.duplicateWindowMs),
       allowedMarketClasses: allowedMarkets.length > 0 ? allowedMarkets : [...DEFAULT_RISK_LIMITS.allowedMarketClasses],
+      ...(allowedSymbols !== undefined ? { allowedSymbols } : {}),
+      ...(maxQuoteAgeMs !== undefined ? { maxQuoteAgeMs } : {}),
     };
   }
 
@@ -278,13 +288,40 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
         );
       }
 
-      // 3. Allowed market class check
+      // 3. Allowed market class & optional instrument allowlist check
       if (!this.limits.allowedMarketClasses.includes(req.marketClass)) {
         return reject(
           "MARKET_CLASS_BLOCKED",
           `Market class ${req.marketClass} is disabled in current risk policy.`,
           notional,
         );
+      }
+      if (
+        Array.isArray(this.limits.allowedSymbols) &&
+        this.limits.allowedSymbols.length > 0 &&
+        !this.limits.allowedSymbols.map((s) => s.toUpperCase()).includes(req.symbol.toUpperCase())
+      ) {
+        return reject(
+          "INSTRUMENT_NOT_ALLOWED",
+          `Instrument ${req.symbol} is not on the configured OMNI GUARD allowlist.`,
+          notional,
+        );
+      }
+      if (
+        req.priceProvenance === "LIVE" &&
+        !req.allowStaleForTesting &&
+        typeof req.priceTimestamp === "number" &&
+        Number.isFinite(req.priceTimestamp)
+      ) {
+        const maxAge = this.limits.maxQuoteAgeMs ?? 180_000;
+        const ageMs = Date.now() - req.priceTimestamp;
+        if (ageMs > maxAge) {
+          return reject(
+            "STALE_PRICE_REJECTED",
+            `LIVE quote age ${Math.round(ageMs / 1000)}s exceeds max permitted ${Math.round(maxAge / 1000)}s.`,
+            notional,
+          );
+        }
       }
 
       // 4. Max single-order notional

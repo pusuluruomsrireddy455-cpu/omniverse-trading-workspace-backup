@@ -1,5 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { AdminAuthenticator } from "../auth.js";
+import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  parseCookieValue,
+  SESSION_COOKIE_NAME,
+  type AdminAuthenticator,
+} from "../auth.js";
 import { getOmniverseRegistry } from "./registry.js";
 import {
   compareStrategies,
@@ -30,6 +36,14 @@ const VALID_MARKETS: MarketClass[] = ["CRYPTO", "NSE_BSE", "INTL_EQUITIES", "FOR
 
 function asPlainObject(val: unknown): Record<string, unknown> {
   return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
+}
+
+function isSecureRequest(req: FastifyRequest): boolean {
+  if (process.env.FORCE_SECURE_COOKIE === "true") return true;
+  const proto = req.headers["x-forwarded-proto"];
+  const protoStr = Array.isArray(proto) ? proto[0] : proto;
+  if (protoStr && protoStr.toLowerCase().includes("https")) return true;
+  return (req as { protocol?: string }).protocol === "https";
 }
 
 function parseExecutionTiming(val: unknown): BacktestExecutionTiming {
@@ -72,10 +86,8 @@ function requireAdmin(auth: AdminAuthenticator, req: FastifyRequest, reply: Fast
     });
     return false;
   }
-  const header = req.headers.authorization;
-  const authHeader = Array.isArray(header) ? header[0] : header;
   const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
-  if (!auth.verify(authHeader, clientKey)) {
+  if (!auth.verifyRequest(req.headers, clientKey).authenticated) {
     reply.status(401).send({
       ok: false,
       code: "UNAUTHORIZED",
@@ -105,14 +117,60 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     };
   });
 
-  fastify.get("/api/omniverse/auth/status", async (req) => {
-    const header = req.headers.authorization;
-    const authHeader = Array.isArray(header) ? header[0] : header;
+  // --- HttpOnly Server-Side Admin Session Endpoints ---
+  fastify.post("/api/omniverse/auth/login", async (req, reply) => {
+    const body = asPlainObject(req.body);
+    const password = typeof body.password === "string" ? body.password : "";
     const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
-    const authenticated = Boolean(authHeader && adminAuth.enabled && adminAuth.verify(authHeader, clientKey));
+    const result = adminAuth.loginWithPassword(password, clientKey);
+    if (!result.ok || !result.sessionId || !result.expiresAt) {
+      const status = result.code === "RATE_LIMITED" ? 429 : 401;
+      return reply.status(status).send({
+        ok: false,
+        code: result.code ?? "UNAUTHORIZED",
+        error: result.error ?? "Incorrect authorization password.",
+      });
+    }
+    reply.header("Set-Cookie", buildSessionCookieHeader(result.sessionId, result.expiresAt, isSecureRequest(req)));
+    return {
+      ok: true,
+      authenticated: true,
+      expiresAt: result.expiresAt,
+      sessionMode: "HTTPONLY_COOKIE",
+    };
+  });
+
+  fastify.post("/api/omniverse/auth/logout", async (req, reply) => {
+    const sid = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (sid) adminAuth.revokeSession(sid);
+    reply.header("Set-Cookie", buildClearSessionCookieHeader(isSecureRequest(req)));
+    return { ok: true, authenticated: false };
+  });
+
+  fastify.get("/api/omniverse/auth/session", async (req) => {
+    const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
+    const check = adminAuth.enabled
+      ? adminAuth.verifyRequest(req.headers, clientKey)
+      : { authenticated: false, via: "NONE" as const };
     return {
       enabled: adminAuth.enabled,
-      authenticated,
+      authenticated: check.authenticated,
+      via: check.via,
+      expiresAt: check.expiresAt ?? null,
+      reason: adminAuth.enabled ? null : adminAuth.reason,
+    };
+  });
+
+  fastify.get("/api/omniverse/auth/status", async (req) => {
+    const clientKey = req.ip || req.socket?.remoteAddress || "unknown";
+    const check = adminAuth.enabled
+      ? adminAuth.verifyRequest(req.headers, clientKey)
+      : { authenticated: false, via: "NONE" as const };
+    return {
+      enabled: adminAuth.enabled,
+      authenticated: check.authenticated,
+      via: check.via,
+      expiresAt: check.expiresAt ?? null,
       reason: adminAuth.enabled ? null : adminAuth.reason,
     };
   });
@@ -121,8 +179,9 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     return registry.getHealthOverview();
   });
 
-  // Real backend-aggregated event stream (no fake looping activity)
-  fastify.get("/api/omniverse/events", async () => {
+  // Real backend-aggregated event stream (protected — contains audit & order history)
+  fastify.get("/api/omniverse/events", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
     type StreamEvent = {
       id: string;
       timestamp: number;
@@ -595,12 +654,14 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     return { history: registry.backtest.getHistory() };
   });
 
-  // --- Engine 6 & 7: Risk & Paper Portfolio (read-only paper state) ---
-  fastify.get("/api/omniverse/portfolio", async () => {
+  // --- Protected Read-Only Private Account, Risk, Audit & Performance Endpoints ---
+  fastify.get("/api/omniverse/portfolio", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
     return registry.execute.getSnapshot();
   });
 
-  fastify.get("/api/omniverse/risk", async () => {
+  fastify.get("/api/omniverse/risk", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
     const snap = registry.execute.getSnapshot();
     return {
       limits: registry.guard.getLimits(),
@@ -618,11 +679,13 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
   });
 
   // --- Engine 8: Performance & Export ---
-  fastify.get("/api/omniverse/performance", async () => {
+  fastify.get("/api/omniverse/performance", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
     return registry.performance.getReport();
   });
 
   fastify.get("/api/omniverse/export", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
     const q = (req.query ?? {}) as Record<string, unknown>;
     const format = q.format === "csv" ? "csv" : "json";
     if (format === "csv") {
@@ -682,42 +745,50 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
     if (suppliedRef !== undefined && (!Number.isFinite(suppliedRef) || suppliedRef <= 0)) {
       return reply.status(400).send({ ok: false, code: "INVALID_REFERENCE_PRICE", error: "referencePrice must be a positive finite number." });
     }
+    const allowClientRefPrice = process.env.ALLOW_TEST_REFERENCE_PRICE === "true" && dataMode === "simulated";
+    if (suppliedRef !== undefined && !allowClientRefPrice) {
+      return reply.status(400).send({
+        ok: false,
+        code: "CLIENT_REFERENCE_PRICE_BLOCKED",
+        error: "Arbitrary client-supplied referencePrice is disabled. Server-verified market prices are required (set ALLOW_TEST_REFERENCE_PRICE=true with dataMode='simulated' only in isolated testing).",
+      });
+    }
 
     const instrument = registry.data.getInstrument(symbol);
     if (!instrument) {
       return reply.status(400).send({ ok: false, code: "UNKNOWN_INSTRUMENT", error: `Unsupported symbol: ${symbol}` });
     }
 
-    // Enforce server-verified market price whenever dataMode === "live" OR no explicit client/test referencePrice is supplied.
+    // Enforce server-verified market price whenever dataMode === "live" OR no explicit test referencePrice is supplied.
     // Never silently substitute hardcoded seed prices for live/auto paper orders.
     let resolvedRefPrice: number | undefined = suppliedRef;
     let priceSource: string | undefined;
-    let priceProvenance: "LIVE" | "DELAYED" | "CACHED" | "SIMULATED" | "UNAVAILABLE" | undefined;
+    let priceProvenance: "LIVE" | "DELAYED" | "HISTORICAL" | "CACHED" | "SIMULATED" | "UNAVAILABLE" | undefined;
     let priceTimestamp: number | null = null;
 
     if (dataMode === "live" || suppliedRef === undefined) {
-      const tf: Timeframe = instrument.marketClass === "CRYPTO" || instrument.marketClass === "FOREX" ? "5m" : "1d";
-      const series = await registry.data.getMarketSeries({
-        symbol: instrument.symbol,
-        timeframe: tf,
-        limit: 30,
-        mode: dataMode,
-      });
-      const latest = series.candles[series.candles.length - 1];
-      if (!latest || series.provenance === "UNAVAILABLE") {
+      const verified = await registry.data.getVerifiedQuote(instrument.symbol, { mode: dataMode });
+      if (verified.provenance === "UNAVAILABLE" || !Number.isFinite(verified.price) || verified.price <= 0) {
         return reply.status(503).send({
           ok: false,
           code: "MARKET_PRICE_UNAVAILABLE",
-          error: `Verified market price for ${instrument.symbol} is currently unavailable (${series.error || "upstream feed unreachable"}). Order was not submitted.`,
+          error: `Verified market price for ${instrument.symbol} is currently unavailable (${verified.error || "upstream feed unreachable"}). Order was not submitted.`,
           provenance: "UNAVAILABLE",
         });
       }
-      resolvedRefPrice = latest.close;
-      priceSource = series.source;
-      priceProvenance = series.provenance;
-      priceTimestamp = series.lastCandleTimestamp ?? latest.timestamp;
+      if (verified.isStale && verified.provenance === "LIVE" && process.env.ALLOW_STALE_TEST_QUOTES !== "true") {
+        return reply.status(400).send({
+          ok: false,
+          code: "STALE_QUOTE_REJECTED",
+          error: `Market quote for ${instrument.symbol} is stale. Order rejected fail-closed.`,
+        });
+      }
+      resolvedRefPrice = verified.price;
+      priceSource = verified.provider;
+      priceProvenance = verified.provenance;
+      priceTimestamp = verified.timestamp;
     } else {
-      priceSource = "Client-supplied reference price (non-live)";
+      priceSource = "Test-mode simulated reference price (non-live)";
       priceProvenance = "SIMULATED";
       priceTimestamp = null;
     }

@@ -22,8 +22,6 @@ jobs:
       - name: Build Docker Image
         run: >-
           docker build
-          --build-arg ADMIN_PASSWORD=${{ secrets.ADMIN_PASSWORD }}
-          --build-arg GITHUB_TOKEN=${{ secrets.PRO_GITHUB_TOKEN }}
           -f pro.Dockerfile
           -t opentrader/opentrader:latest .
 

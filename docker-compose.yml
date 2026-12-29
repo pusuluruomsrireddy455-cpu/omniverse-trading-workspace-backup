@@ -3,70 +3,51 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: opentrader-dev
+    container_name: omniverse-trading-dev
     ports:
-      - "5000:5000"
+      - "3000:3000"
     volumes:
       - ./opentrader_data:/app/data
     environment:
       DATABASE_URL: file:/app/data/dev.db
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      OMNIVERSE_STATE_PATH: /app/data/omniverse-state.json
+      OMNIVERSE_BACKUP_DIR: /app/data/backups
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required (12+ chars, non-default)}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      FORCE_SECURE_COOKIE: ${FORCE_SECURE_COOKIE:-false}
+      BROKER_VAULT_SECRET: ${BROKER_VAULT_SECRET:-}
       PAPER_TRADING_ONLY: "true"
       HOST: 0.0.0.0
-      PORT: 5000
+      PORT: 3000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/omniverse/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
   monolith:
+    profiles: ["pro"]
     build:
       context: .
       dockerfile: pro.Dockerfile
-      args:
-        ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
-        GITHUB_TOKEN: ${GITHUB_TOKEN:?GITHUB_TOKEN is required}
+    container_name: omniverse-trading-monolith
     ports:
       - "5000:5000"
     volumes:
       - ./opentrader_data:/app/data
     environment:
       DATABASE_URL: file:/app/data/dev.db
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      OMNIVERSE_STATE_PATH: /app/data/omniverse-state.json
+      OMNIVERSE_BACKUP_DIR: /app/data/backups
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required (12+ chars, non-default)}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      FORCE_SECURE_COOKIE: ${FORCE_SECURE_COOKIE:-false}
+      BROKER_VAULT_SECRET: ${BROKER_VAULT_SECRET:-}
       PAPER_TRADING_ONLY: "true"
+      HOST: 0.0.0.0
       PORT: 5000
-  #    depends_on:
-  #      - database
-  #    platform: linux/amd64 # works slow when building on Mac M1
-  processor:
-    build:
-      context: .
-      dockerfile: apps/processor/Dockerfile
-    ports:
-      - "4000:4000"
-    environment:
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
-      PAPER_TRADING_ONLY: "true"
-  #    depends_on:
-  #      - database
-  frontend:
-    build:
-      context: .
-      dockerfile: apps/frontend/Dockerfile
-      args:
-        ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
-      network: host
-    ports:
-      - "3000:3000"
-    environment:
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
-  #    depends_on:
-  #      - database
-  database:
-    image: postgres:latest
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      POSTGRES_DB: ${POSTGRES_DB:-postgres}
-      PGDATA: /var/lib/postgresql/data/pgdata
-    volumes:
-      - postgres-db:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-volumes:
-  postgres-db:
+    stop_grace_period: 15s
+    restart: unless-stopped

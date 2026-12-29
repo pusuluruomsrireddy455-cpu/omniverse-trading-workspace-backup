@@ -353,8 +353,9 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     const started = performance.now();
     this.rollDailyPnlIfNeeded();
 
-    // Hard PAPER_TRADING_ONLY lock
-    if (process.env.PAPER_TRADING_ONLY === "false") {
+    // Hard PAPER_TRADING_ONLY lock (case-insensitive; any explicit value other than "true" is blocked)
+    const paperFlag = process.env.PAPER_TRADING_ONLY?.trim().toLowerCase();
+    if (paperFlag && paperFlag !== "true") {
       this.recordError("LIVE_MODE_BLOCKED", new Error("Live execution is prohibited"), true);
       return {
         ok: false,

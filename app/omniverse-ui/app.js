@@ -15,16 +15,38 @@ import {
   renderVerticalFlowSpine,
   unmountConduitCanvas,
 } from "./network.js";
+import {
+  bindUpgradeViewEvents,
+  loadUpgradeViewData,
+  renderBrokersView,
+  renderIndiaMarketsView,
+  renderOpsView,
+  renderPortfolioView,
+  renderResearchView,
+} from "./upgrade-views.js";
+import {
+  bindBoardroomEvents,
+  loadBoardroomData,
+  renderBoardroomView,
+} from "./boardroom-view.js";
+import { formatInr, formatUsdWithInr } from "./currency.js";
 
 const VIEW_LABELS = {
   overview: "Command Centre",
-  terminal: "Market Terminal",
+  india: "Indian Markets",
+  terminal: "Global Markets",
+  crypto: "Crypto Markets",
+  brokers: "Broker Connection Centre",
+  paper: "Paper Trading",
+  portfolio: "INR Portfolio",
   strategies: "Strategy Lab",
   backtest: "Backtest Centre",
-  paper: "Paper Trading",
-  risk: "Risk Centre",
-  engines: "Engine Control",
-  performance: "Performance",
+  research: "Quantitative Research",
+  risk: "Risk Management",
+  engines: "Eight-Engine Network",
+  performance: "Performance Analytics",
+  ops: "Operations & Diagnostics",
+  boardroom: "Boardroom",
   settings: "Settings",
 };
 
@@ -41,6 +63,7 @@ const ENGINE_TO_VIEW = {
 
 const state = {
   view: "overview",
+  gatePhase: "intro", // "intro" | "auth" | "terminal"
   dataMode: "auto", // "auto" | "simulated"
   symbol: "BTC/USDT",
   timeframe: "1h",
@@ -67,11 +90,20 @@ const state = {
     endDate: "",
     limit: 220,
   },
-  // Auth token kept strictly in JS memory for this tab only (never localStorage/sessionStorage)
-  adminToken: null,
+  // Server-verified HttpOnly cookie session state (never stores credentials in JS/storage)
   adminEnabled: false,
   adminAuthenticated: false,
   adminReason: null,
+  sessionExpiresAt: null,
+  fxState: null,
+  indiaPortfolio: null,
+  boardroomOverview: null,
+  boardroomMeetings: [],
+  boardroomTasks: [],
+  boardroomSchedules: [],
+  boardroomSearch: "",
+  activeBoardroomMeetingId: null,
+  activeBoardroomMeeting: null,
   // Real backend snapshots
   instruments: [],
   enginesOverview: null,
@@ -101,13 +133,7 @@ function esc(v) {
 }
 
 function fmtUsd(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return "—";
-  const sign = n < 0 ? "-" : "";
-  return `${sign}$${Math.abs(n).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatUsdWithInr(v, state.fxState);
 }
 
 function fmtPrice(v) {
@@ -170,10 +196,7 @@ async function api(path, options = {}) {
   if (options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  if (state.adminToken) {
-    headers.Authorization = `Bearer ${state.adminToken}`;
-  }
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, headers, credentials: "same-origin" });
   const text = await res.text();
   let json = null;
   try {
@@ -185,6 +208,13 @@ async function api(path, options = {}) {
     const err = new Error(json?.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.data = json;
+    if (
+      res.status === 401 &&
+      state.gatePhase === "terminal" &&
+      !path.startsWith("/api/omniverse/auth/")
+    ) {
+      lockToAuthGate("Session expired or unauthorized. Please re-authorize.");
+    }
     throw err;
   }
   return json;
@@ -198,7 +228,8 @@ function updateGlobalChrome() {
   const authBtn = document.getElementById("auth-btn");
   if (authBtn) {
     if (state.adminAuthenticated) {
-      authBtn.textContent = "Admin OK";
+      authBtn.textContent = "Lock";
+      authBtn.title = "Lock Terminal & Sign Out";
       authBtn.classList.add("btn-primary");
       authBtn.classList.remove("btn-outline");
     } else {
@@ -372,17 +403,34 @@ function renderBottomDock() {
     }
   }
 
-  // 3. OUTPUT · PAPER EQUITY readout
+  // 3. OUTPUT · PAPER EQUITY · INR (VIRTUAL) readout
   const eqEl = document.getElementById("dock-equity-val");
   const metaEl = document.getElementById("dock-output-meta");
+  const ip = state.indiaPortfolio;
   const p = state.portfolio;
   const s = state.performance?.summary;
   if (eqEl) {
-    eqEl.textContent = p ? fmtUsd(p.equityUsd) : "—";
-    const ret = p && p.initialCashUsd > 0 ? p.equityUsd - p.initialCashUsd : 0;
-    eqEl.className = `dock-big-num ${ret < 0 ? "crimson" : "teal"}`;
+    if (ip) {
+      eqEl.textContent = formatInr(ip.equityInr);
+      const retInr = ip.initialCashInr > 0 ? ip.equityInr - ip.initialCashInr : 0;
+      eqEl.className = `dock-big-num ${retInr < 0 ? "crimson" : "teal"}`;
+    } else if (p) {
+      eqEl.textContent = fmtUsd(p.equityUsd);
+      const ret = p.initialCashUsd > 0 ? p.equityUsd - p.initialCashUsd : 0;
+      eqEl.className = `dock-big-num ${ret < 0 ? "crimson" : "teal"}`;
+    } else {
+      eqEl.textContent = "—";
+    }
   }
-  if (metaEl && p) {
+  if (metaEl && ip) {
+    const retPct = ip.initialCashInr > 0 ? ((ip.equityInr - ip.initialCashInr) / ip.initialCashInr) * 100 : 0;
+    metaEl.innerHTML = `
+      <span>RET <strong class="${retPct >= 0 ? "teal" : "crimson"}">${fmtPct(retPct, true)}</strong></span>
+      <span>FILLS <strong>${ip.trades?.length ?? 0}</strong></span>
+      <span>OPEN <strong>${ip.positions?.length ?? 0}</strong></span>
+      <span>DD <strong class="crimson">-${fmtPct(ip.drawdownPct)}</strong></span>
+    `;
+  } else if (metaEl && p) {
     const retPct = p.initialCashUsd > 0 ? ((p.equityUsd - p.initialCashUsd) / p.initialCashUsd) * 100 : 0;
     metaEl.innerHTML = `
       <span>RET <strong class="${retPct >= 0 ? "teal" : "crimson"}">${fmtPct(retPct, true)}</strong></span>
@@ -395,13 +443,15 @@ function renderBottomDock() {
 
 async function syncAuthStatus() {
   try {
-    const s = await api("/api/omniverse/auth/status");
+    const s = await api("/api/omniverse/auth/session");
     state.adminEnabled = Boolean(s.enabled);
     state.adminAuthenticated = Boolean(s.authenticated);
     state.adminReason = s.reason || null;
+    state.sessionExpiresAt = s.expiresAt || null;
   } catch {
     state.adminEnabled = false;
     state.adminAuthenticated = false;
+    state.sessionExpiresAt = null;
   }
   updateGlobalChrome();
 }
@@ -416,22 +466,36 @@ function applyDefaultStrategyParams(strategyId) {
 
 async function loadCoreData() {
   try {
-    const [engines, eventsRes, portfolio, risk, instrumentsRes, stratRes, perf, btHist, opsHealth, productsRes] =
-      await Promise.all([
-        api("/api/omniverse/engines"),
-        api("/api/omniverse/events").catch(() => ({ events: [] })),
-        api("/api/omniverse/portfolio"),
-        api("/api/omniverse/risk"),
-        api("/api/omniverse/instruments"),
-        api("/api/omniverse/strategies"),
-        api("/api/omniverse/performance"),
-        api("/api/omniverse/backtests"),
-        api("/api/v1/ops/health").catch(() => null),
-        api("/api/v1/products").catch(() => ({ products: [] })),
-      ]);
+    const [
+      engines,
+      eventsRes,
+      portfolio,
+      risk,
+      instrumentsRes,
+      stratRes,
+      perf,
+      btHist,
+      opsHealth,
+      productsRes,
+      fxRes,
+      indiaPfRes,
+    ] = await Promise.all([
+      api("/api/omniverse/engines"),
+      api("/api/omniverse/events").catch(() => ({ events: [] })),
+      api("/api/omniverse/portfolio").catch(() => null),
+      api("/api/omniverse/risk").catch(() => null),
+      api("/api/omniverse/instruments"),
+      api("/api/omniverse/strategies"),
+      api("/api/omniverse/performance").catch(() => null),
+      api("/api/omniverse/backtests"),
+      api("/api/v1/ops/health").catch(() => null),
+      api("/api/v1/products").catch(() => ({ products: [] })),
+      api("/api/omniverse/fx/usd-inr").catch(() => ({ available: false })),
+      api("/api/omniverse/india/portfolios").catch(() => ({ portfolios: [] })),
+    ]);
     state.backendReachable = true;
     state.enginesOverview = engines;
-    state.events = eventsRes.events || [];
+    state.events = eventsRes?.events || [];
     state.portfolio = portfolio;
     state.risk = risk;
     state.instruments = instrumentsRes.instruments || [];
@@ -440,6 +504,8 @@ async function loadCoreData() {
     state.backtestHistory = btHist.history || [];
     state.opsHealth = opsHealth;
     state.products = productsRes?.products || [];
+    state.fxState = fxRes || { available: false };
+    state.indiaPortfolio = indiaPfRes?.portfolios?.[0] || null;
     if (!state.backtestResult && state.backtestHistory.length) {
       state.backtestResult = state.backtestHistory[0];
     }
@@ -456,7 +522,18 @@ async function loadCoreData() {
 
 async function loadViewData(view) {
   await loadCoreData();
-  if (view === "overview" || view === "terminal") {
+  if (view === "boardroom") {
+    await loadBoardroomData(state, api);
+    return;
+  }
+  if (view === "crypto") {
+    state.marketFilter = "CRYPTO";
+    const cryptoInst = state.instruments.find((i) => i.marketClass === "CRYPTO");
+    if (cryptoInst && (!state.symbol || state.instruments.find((i) => i.symbol === state.symbol)?.marketClass !== "CRYPTO")) {
+      state.symbol = cryptoInst.symbol;
+    }
+  }
+  if (view === "overview" || view === "terminal" || view === "crypto") {
     const [md, intel, fcRes] = await Promise.all([
       api(
         `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
@@ -523,6 +600,8 @@ async function loadViewData(view) {
     state.marketData = md;
   } else if (view === "settings") {
     state.settingsData = await api("/api/omniverse/settings");
+  } else {
+    await loadUpgradeViewData(view, api, state);
   }
   updateGlobalChrome();
 }
@@ -2063,15 +2142,28 @@ function renderCurrentView() {
   unmountConduitCanvas();
   const root = document.getElementById("view-root");
   if (state.view === "overview") root.innerHTML = renderOverviewView();
-  else if (state.view === "terminal") root.innerHTML = renderTerminalView();
+  else if (state.view === "india") root.innerHTML = renderIndiaMarketsView(state);
+  else if (state.view === "terminal" || state.view === "crypto") root.innerHTML = renderTerminalView();
+  else if (state.view === "brokers") root.innerHTML = renderBrokersView(state);
+  else if (state.view === "portfolio") root.innerHTML = renderPortfolioView(state);
   else if (state.view === "strategies") root.innerHTML = renderStrategiesView();
   else if (state.view === "backtest") root.innerHTML = renderBacktestView();
+  else if (state.view === "research") root.innerHTML = renderResearchView(state);
   else if (state.view === "paper") root.innerHTML = renderPaperView();
   else if (state.view === "risk") root.innerHTML = renderRiskView();
   else if (state.view === "engines") root.innerHTML = renderEnginesView();
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
+  else if (state.view === "ops") root.innerHTML = renderOpsView(state);
+  else if (state.view === "boardroom") root.innerHTML = renderBoardroomView(state);
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
+  bindUpgradeViewEvents({ api, state, navigate, renderCurrentView, toast });
+  if (state.view === "boardroom") {
+    bindBoardroomEvents(state, api, toast, renderCurrentView, async () => {
+      await loadBoardroomData(state, api);
+      renderCurrentView();
+    });
+  }
   if (state.view === "overview") {
     mountConduitCanvas(
       state.enginesOverview?.engines || [],
@@ -2547,38 +2639,65 @@ document.addEventListener("click", (e) => {
   }
 });
 
-// Shell chrome wiring (single-row topbar + UTC clock + auth modal)
-document.querySelectorAll(".nav-item").forEach((btn) => btn.addEventListener("click", () => navigate(btn.dataset.view)));
+// Shell chrome wiring (single-row topbar + UTC clock + HttpOnly cookie session auth)
+document.querySelectorAll(".nav-item").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    if (state.gatePhase !== "terminal" || !state.adminAuthenticated) {
+      lockToAuthGate("Administrator authorization is required to access terminal views.");
+      return;
+    }
+    navigate(btn.dataset.view);
+  }),
+);
 document.getElementById("global-data-mode")?.addEventListener("change", (e) => {
   state.dataMode = e.target.value;
-  navigate(state.view);
+  if (state.gatePhase === "terminal" && state.adminAuthenticated) navigate(state.view);
 });
-document.getElementById("auth-btn")?.addEventListener("click", openAuthModal);
+document.getElementById("auth-btn")?.addEventListener("click", () => {
+  if (state.adminAuthenticated) {
+    signOutAndLock("Terminal locked and session revoked.");
+  } else {
+    lockToAuthGate();
+  }
+});
 document.getElementById("auth-modal-close")?.addEventListener("click", closeAuthModal);
 document.getElementById("auth-signout-btn")?.addEventListener("click", () => {
-  state.adminToken = null;
-  state.adminAuthenticated = false;
-  updateGlobalChrome();
   closeAuthModal();
-  toast("Signed out of admin session.");
+  signOutAndLock("Signed out and session revoked.");
 });
 document.getElementById("auth-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const pw = document.getElementById("auth-password-input").value;
+  const pwInput = document.getElementById("auth-password-input");
+  const pw = pwInput.value;
   const errBox = document.getElementById("auth-error");
   errBox.hidden = true;
-  state.adminToken = pw;
-  await syncAuthStatus();
-  if (state.adminAuthenticated) {
-    closeAuthModal();
-    toast("Administrator session unlocked (in-memory only).", "success");
-    renderCurrentView();
-  } else {
-    state.adminToken = null;
+  try {
+    const res = await fetch("/api/omniverse/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ password: pw }),
+    });
+    const data = await res.json().catch(() => null);
+    pwInput.value = "";
+    if (!res.ok) {
+      errBox.hidden = false;
+      errBox.textContent =
+        res.status === 429
+          ? data?.error || "Too many failed attempts. Please wait before retrying."
+          : data?.error || "Invalid administrator password.";
+      return;
+    }
+    await syncAuthStatus();
+    if (state.adminAuthenticated) {
+      closeAuthModal();
+      toast("Administrator session refreshed.", "success");
+      renderCurrentView();
+    }
+  } catch {
+    pwInput.value = "";
     errBox.hidden = false;
-    errBox.textContent = state.adminEnabled
-      ? "Invalid administrator password."
-      : state.adminReason || "Admin authentication is disabled on the server (set ADMIN_PASSWORD in environment).";
+    errBox.textContent = "Server unavailable. Please verify the backend is running.";
   }
 });
 
@@ -2618,8 +2737,229 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Boot terminal
-(async () => {
-  await syncAuthStatus();
-  await navigate("overview");
-})();
+// ---------------------------------------------------------------------------
+// MANDATORY 3-SCREEN STARTUP SEQUENCE (NO BYPASS, NO SKIP BUTTON)
+//   Screen 1: Official brand introduction — exact 25-second countdown
+//   Screen 2: Administrator authorization — server-verified HttpOnly session
+//   Screen 3: Main OMNIVERSE TRADING terminal (hidden until authorized)
+// ---------------------------------------------------------------------------
+const INTRO_DURATION_MS = 25_000;
+const INTRO_RING_CIRCUMFERENCE = 2 * Math.PI * 52; // 326.7256
+let introTimerId = null;
+
+function clearPrivateState() {
+  state.adminAuthenticated = false;
+  state.sessionExpiresAt = null;
+  state.portfolio = null;
+  state.indiaPortfolio = null;
+  state.risk = null;
+  state.performance = null;
+  state.events = [];
+  state.fxState = null;
+  const root = document.getElementById("view-root");
+  if (root) root.innerHTML = "";
+}
+
+function setGatePhase(phase) {
+  state.gatePhase = phase;
+  document.body.dataset.gate = phase;
+  const introEl = document.getElementById("startup-intro-screen");
+  const authEl = document.getElementById("auth-gate-screen");
+  const shellEl = document.getElementById("app-shell");
+  if (introEl) introEl.hidden = phase !== "intro";
+  if (authEl) authEl.hidden = phase !== "auth";
+  if (shellEl) shellEl.hidden = phase !== "terminal";
+}
+
+async function lockToAuthGate(message = null) {
+  if (introTimerId) {
+    clearInterval(introTimerId);
+    introTimerId = null;
+  }
+  clearPrivateState();
+  setGatePhase("auth");
+  const errEl = document.getElementById("gate-auth-error");
+  const noticeEl = document.getElementById("gate-server-notice");
+  const pwInput = document.getElementById("gate-password-input");
+  if (pwInput) {
+    pwInput.value = "";
+    setTimeout(() => pwInput.focus(), 60);
+  }
+  if (errEl) {
+    if (message) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+  }
+  // Check server auth configuration status only (does NOT unlock or access protected data)
+  try {
+    const statusRes = await fetch("/api/omniverse/auth/session", { credentials: "same-origin" });
+    const statusData = await statusRes.json().catch(() => null);
+    state.adminEnabled = Boolean(statusData?.enabled);
+    state.adminReason = statusData?.reason || null;
+    if (noticeEl) {
+      if (!state.adminEnabled) {
+        noticeEl.hidden = false;
+        noticeEl.textContent =
+          state.adminReason ||
+          "Administrator authentication is disabled on the server (fail-closed). Configure ADMIN_PASSWORD (12+ chars, non-default) in the server environment.";
+      } else {
+        noticeEl.hidden = true;
+        noticeEl.textContent = "";
+      }
+    }
+  } catch {
+    if (noticeEl) {
+      noticeEl.hidden = false;
+      noticeEl.textContent = "Server unavailable. Unable to verify authorization service.";
+    }
+  }
+  updateGlobalChrome();
+}
+
+async function signOutAndLock(toastMsg = "Signed out.") {
+  try {
+    await fetch("/api/omniverse/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+  } catch {
+    // Even if network fails, immediately clear client terminal state and lock
+  }
+  await lockToAuthGate(toastMsg);
+}
+
+async function unlockTerminal() {
+  setGatePhase("terminal");
+  updateGlobalChrome();
+  // Always land on Command Centre after unlocking (prevent direct-route bypass confusion)
+  const targetView = VIEW_LABELS[state.view] ? state.view : "overview";
+  await navigate(targetView);
+}
+
+document.getElementById("gate-auth-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (state.gatePhase !== "auth") return;
+  const pwInput = document.getElementById("gate-password-input");
+  const errEl = document.getElementById("gate-auth-error");
+  const submitBtn = document.getElementById("gate-submit-btn");
+  const password = pwInput ? pwInput.value : "";
+
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "VERIFYING…";
+  }
+
+  try {
+    const res = await fetch("/api/omniverse/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ password }),
+    });
+    const data = await res.json().catch(() => null);
+    if (pwInput) pwInput.value = "";
+
+    if (!res.ok) {
+      if (errEl) {
+        errEl.hidden = false;
+        if (res.status === 429) {
+          errEl.textContent = data?.error || "Too many failed authorization attempts. Please wait and try again.";
+        } else if (res.status === 401) {
+          errEl.textContent = data?.error || "Incorrect authorization password.";
+        } else {
+          errEl.textContent = data?.error || `Authorization failed (HTTP ${res.status}).`;
+        }
+      }
+      return;
+    }
+
+    // Confirm server-side HttpOnly session actually holds before revealing Screen 3
+    await syncAuthStatus();
+    if (!state.adminAuthenticated) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = "Session cookie could not be verified by server. Check cookie/HTTPS configuration.";
+      }
+      return;
+    }
+
+    toast("OMNIVERSE TERMINAL unlocked.", "success");
+    await unlockTerminal();
+  } catch {
+    if (pwInput) pwInput.value = "";
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = "Server unavailable. Please ensure the OMNIVERSE backend is running.";
+    }
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "UNLOCK OMNIVERSE TERMINAL";
+    }
+  }
+});
+
+// Prevent browser hash/history navigation from bypassing Screen 1 or Screen 2
+function enforceGateOnNavigation() {
+  if (state.gatePhase === "intro") {
+    setGatePhase("intro");
+  } else if (state.gatePhase === "auth" || !state.adminAuthenticated) {
+    setGatePhase("auth");
+  }
+}
+window.addEventListener("hashchange", enforceGateOnNavigation);
+window.addEventListener("popstate", enforceGateOnNavigation);
+
+function startBrandIntroSequence() {
+  clearPrivateState();
+  // Strip any internal route hash attempt on fresh load/reload while keeping initial gate sealed
+  state.view = "overview";
+  setGatePhase("intro");
+
+  const secEl = document.getElementById("intro-seconds-left");
+  const ringEl = document.getElementById("intro-ring-progress");
+  const barEl = document.getElementById("intro-progress-fill");
+  if (ringEl) {
+    ringEl.style.strokeDasharray = `${INTRO_RING_CIRCUMFERENCE.toFixed(4)}`;
+    ringEl.style.strokeDashoffset = "0";
+  }
+
+  const startedAt = performance.now();
+  const updateProgress = () => {
+    const elapsed = performance.now() - startedAt;
+    const remainingMs = Math.max(0, INTRO_DURATION_MS - elapsed);
+    const pct = Math.min(1, elapsed / INTRO_DURATION_MS);
+    const secs = Math.ceil(remainingMs / 1000);
+
+    if (secEl) secEl.textContent = String(secs);
+    if (ringEl) {
+      ringEl.style.strokeDashoffset = String((INTRO_RING_CIRCUMFERENCE * pct).toFixed(2));
+    }
+    if (barEl) {
+      barEl.style.width = `${(pct * 100).toFixed(2)}%`;
+    }
+
+    if (elapsed >= INTRO_DURATION_MS) {
+      if (introTimerId) {
+        clearInterval(introTimerId);
+        introTimerId = null;
+      }
+      lockToAuthGate();
+    }
+  };
+
+  updateProgress();
+  introTimerId = setInterval(updateProgress, 100);
+}
+
+// Always boot into Screen 1 (exact 25-second official brand introduction) -> Screen 2 -> Screen 3
+startBrandIntroSequence();
+

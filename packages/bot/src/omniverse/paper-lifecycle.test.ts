@@ -13,13 +13,17 @@ function makeTempEnv() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniverse-e2e-"));
   const statePath = path.join(tmpDir, "omniverse-state.json");
   const prevState = process.env.OMNIVERSE_STATE_PATH;
+  const prevAllowRef = process.env.ALLOW_TEST_REFERENCE_PRICE;
   process.env.OMNIVERSE_STATE_PATH = statePath;
+  process.env.ALLOW_TEST_REFERENCE_PRICE = "true";
   return {
     tmpDir,
     statePath,
     cleanup() {
       if (prevState === undefined) delete process.env.OMNIVERSE_STATE_PATH;
       else process.env.OMNIVERSE_STATE_PATH = prevState;
+      if (prevAllowRef === undefined) delete process.env.ALLOW_TEST_REFERENCE_PRICE;
+      else process.env.ALLOW_TEST_REFERENCE_PRICE = prevAllowRef;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     },
   };
@@ -111,6 +115,7 @@ describe("Production Paper Trading Repair & Validation — E2E Suite (T1–T15)"
           type: "MARKET",
           quantity: 0.01,
           referencePrice: 50000,
+          dataMode: "simulated",
           clientOrderId: `t1b-order-${orderSuffix}`,
         },
       },
