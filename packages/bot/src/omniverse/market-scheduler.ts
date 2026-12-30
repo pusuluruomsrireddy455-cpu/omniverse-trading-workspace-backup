@@ -283,7 +283,11 @@ export class MarketSchedulerService {
     this.onStateChange?.();
     if (input.severity === "CRITICAL" && this.registryRef?.integrations) {
       void this.registryRef.integrations
-        .dispatchNotification(`[OMNIVERSE CRITICAL] ${input.title}: ${input.message}`)
+        .dispatchNotification({
+          severity: "CRITICAL",
+          title: input.title,
+          message: input.message,
+        })
         .catch(() => {
           // Best-effort outbound notification; alert remains persisted locally
         });

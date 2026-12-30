@@ -33,7 +33,7 @@ export type IntegrationConnectionStatus =
   | "UNREACHABLE";
 
 export interface IntegrationFieldSpec {
-  key: "apiKey" | "apiSecret" | "redirectUri" | "clientId" | "appId" | "staticIp" | "chatId" | "webhookUrl" | "model";
+  key: "apiKey" | "apiSecret" | "redirectUri" | "clientId" | "appId" | "staticIp" | "algoId" | "chatId" | "webhookUrl" | "model";
   label: string;
   secret: boolean;
   required: boolean;

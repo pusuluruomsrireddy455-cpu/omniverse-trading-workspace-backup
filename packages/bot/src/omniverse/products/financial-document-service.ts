@@ -205,7 +205,7 @@ export class FinancialDocumentAnalysisService {
         ? rev.numericValue * normalizeScaleMultiplier(rev.unit?.split(/\s+/).pop() ?? null)
         : null;
 
-    if (revNormalized && pat?.numericValue !== null && pat?.numericValue !== undefined) {
+    if (rev && revNormalized && pat?.numericValue !== null && pat?.numericValue !== undefined) {
       const patNormalized = pat.numericValue * normalizeScaleMultiplier(pat.unit?.split(/\s+/).pop() ?? null);
       derivedRatios.push({
         name: "Net Profit Margin",
@@ -224,7 +224,7 @@ export class FinancialDocumentAnalysisService {
       });
     }
 
-    if (revNormalized && ebitda?.numericValue !== null && ebitda?.numericValue !== undefined) {
+    if (rev && revNormalized && ebitda?.numericValue !== null && ebitda?.numericValue !== undefined) {
       const ebitdaNormalized = ebitda.numericValue * normalizeScaleMultiplier(ebitda.unit?.split(/\s+/).pop() ?? null);
       derivedRatios.push({
         name: "EBITDA Margin",

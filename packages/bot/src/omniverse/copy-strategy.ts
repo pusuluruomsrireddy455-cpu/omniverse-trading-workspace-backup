@@ -112,8 +112,14 @@ export class CopyStrategyCentre {
     };
   }
 
+  private extractDefaultParams(def: { params: Array<{ key: string; defaultValue: number }> }): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const p of def.params) out[p.key] = p.defaultValue;
+    return out;
+  }
+
   discoverStrategies(): CopyStrategyProfile[] {
-    const definitions = this.quant.getStrategies();
+    const definitions = this.quant.listStrategies();
     const history = this.backtest.getHistory();
     return definitions.map((def) => {
       const matching = history.filter((b) => b.strategyId === def.id);
@@ -124,7 +130,7 @@ export class CopyStrategyCentre {
         version: def.version,
         category: def.category,
         description: def.description,
-        defaultParams: { ...def.defaultParams },
+        defaultParams: this.extractDefaultParams(def),
         copyMode: "PAPER_SIGNAL_COPY_ONLY",
         liveBrokerCopyEnabled: false,
         historicalSummary: latest
@@ -169,18 +175,18 @@ export class CopyStrategyCentre {
     limit?: number;
     initialCapital?: number;
   }) {
-    const allIds = this.quant.getStrategies().map((s) => s.id);
+    const allIds = this.quant.listStrategies().map((s) => s.id);
     const chosen =
       params.strategyIds && params.strategyIds.length > 0
         ? params.strategyIds.filter((id) => allIds.includes(id))
         : allIds.slice(0, 4);
 
-    const series = await this.data.fetchCandles(
-      params.symbol,
-      params.timeframe,
-      Math.min(300, Math.max(80, params.limit ?? 180)),
-      params.mode ?? "auto",
-    );
+    const series = await this.data.getMarketSeries({
+      symbol: params.symbol,
+      timeframe: params.timeframe,
+      limit: Math.min(300, Math.max(80, params.limit ?? 180)),
+      mode: params.mode ?? "auto",
+    });
 
     if (!series.candles || series.candles.length < 40) {
       return {
@@ -190,12 +196,12 @@ export class CopyStrategyCentre {
     }
 
     const rows = chosen.map((strategyId) => {
-      const def = this.quant.getStrategies().find((s) => s.id === strategyId)!;
+      const def = this.quant.listStrategies().find((s) => s.id === strategyId)!;
       const result = this.backtest.simulate({
         symbol: series.symbol,
         timeframe: series.timeframe,
         strategyId,
-        params: { ...def.defaultParams },
+        params: this.extractDefaultParams(def),
         initialCapital: params.initialCapital ?? 100_000,
         positionSizePct: 40,
         feeBps: 6,
@@ -263,7 +269,7 @@ export class CopyStrategyCentre {
     maxOrderNotionalUsd?: number;
     params?: Record<string, number>;
   }): { ok: boolean; subscription?: CopySubscription; error?: string } {
-    const def = this.quant.getStrategies().find((s) => s.id === input.strategyId);
+    const def = this.quant.listStrategies().find((s) => s.id === input.strategyId);
     if (!def) {
       return { ok: false, error: `Unknown strategyId: ${String(input.strategyId)}` };
     }
@@ -283,7 +289,7 @@ export class CopyStrategyCentre {
       return { ok: false, error: "allocatedCapitalUsd must be between 100 and 10,000,000 virtual USD." };
     }
 
-    const acct = this.execute.getAccount();
+    const acct = this.execute.getSnapshot();
     if (allocated > acct.equityUsd) {
       return {
         ok: false,
@@ -304,7 +310,7 @@ export class CopyStrategyCentre {
       timeframe: input.timeframe ?? "1h",
       allocatedCapitalUsd: Number(allocated.toFixed(2)),
       maxOrderNotionalUsd: Number(maxOrder.toFixed(2)),
-      params: { ...def.defaultParams, ...(input.params ?? {}) },
+      params: { ...this.extractDefaultParams(def), ...(input.params ?? {}) },
       status: "ACTIVE",
       copyMode: "PAPER_SIGNAL_COPY_ONLY",
       liveBrokerCopyEnabled: false,
@@ -377,7 +383,12 @@ export class CopyStrategyCentre {
       };
     }
 
-    const series = await this.data.fetchCandles(sub.symbol, sub.timeframe, 120, options?.mode ?? "auto");
+    const series = await this.data.getMarketSeries({
+      symbol: sub.symbol,
+      timeframe: sub.timeframe,
+      limit: 120,
+      mode: options?.mode ?? "auto",
+    });
     if (!series.candles || series.candles.length < 30) {
       return {
         ok: false,
@@ -395,12 +406,9 @@ export class CopyStrategyCentre {
       action = options.signalOverride.action;
       signalReason = options.signalOverride.reason || `Explicit strategy signal (${sub.strategyId})`;
     } else {
-      const stratRes = this.quant.runStrategy(sub.strategyId, series.candles, sub.params);
-      action = stratRes.latestSignal;
-      signalReason =
-        stratRes.signals.length > 0
-          ? stratRes.signals[stratRes.signals.length - 1].reason
-          : `${sub.strategyName} evaluated ${series.candles.length} candles -> ${action}.`;
+      const stratRes = this.quant.generateSignals(sub.strategyId, series.candles, sub.params);
+      action = stratRes.signals[stratRes.signals.length - 1] ?? "HOLD";
+      signalReason = `${sub.strategyName} evaluated ${series.candles.length} candles -> ${action}.`;
     }
 
     const now = Date.now();
@@ -439,7 +447,7 @@ export class CopyStrategyCentre {
     }
 
     // Compute paper order quantity bounded by allocated virtual capital & maxOrderNotionalUsd
-    const acct = this.execute.getAccount();
+    const acct = this.execute.getSnapshot();
     const existingPos = acct.positions.find((p) => p.symbol.toUpperCase() === sub.symbol.toUpperCase());
     let quantity: number;
     if (action === "SELL") {
@@ -482,15 +490,19 @@ export class CopyStrategyCentre {
           : Math.max(1, Math.floor(rawQty));
     }
 
-    // Route strictly through OmniExecuteEngine.placeOrder -> mandatory OMNI GUARD validation
+    // Route strictly through OmniExecuteEngine.submitOrder -> mandatory OMNI GUARD validation
     sub.stats.ordersSubmitted += 1;
-    const orderResult = await this.execute.placeOrder({
+    const orderResult = this.execute.submitOrder({
       symbol: sub.symbol,
       side: action,
       type: "MARKET",
       quantity,
+      referencePrice: refPrice,
+      priceSource: series.source,
+      priceProvenance: series.provenance,
+      priceTimestamp: lastBar.timestamp,
       strategyId: `COPY:${sub.strategyId}`,
-      mode: options?.mode ?? "auto",
+      mode: "PAPER",
       clientOrderId: dedupeKey ? `copy_${dedupeKey}` : undefined,
     });
 
@@ -499,11 +511,12 @@ export class CopyStrategyCentre {
       if (this.processedSignalKeys.length > 300) this.processedSignalKeys.shift();
     }
 
-    const approved = orderResult.ok && orderResult.order.status !== "REJECTED";
-    if (approved) {
-      sub.stats.ordersFilled += orderResult.order.status === "FILLED" ? 1 : 0;
-      sub.stats.cumulativeNotionalUsd = Number((sub.stats.cumulativeNotionalUsd + orderResult.order.notionalUsd).toFixed(2));
-      sub.stats.cumulativeFeesUsd = Number((sub.stats.cumulativeFeesUsd + orderResult.order.feeUsd).toFixed(4));
+    const order = orderResult.order;
+    const approved = Boolean(orderResult.ok && order && order.status !== "REJECTED");
+    if (approved && order) {
+      sub.stats.ordersFilled += order.status === "FILLED" ? 1 : 0;
+      sub.stats.cumulativeNotionalUsd = Number((sub.stats.cumulativeNotionalUsd + order.notionalUsd).toFixed(2));
+      sub.stats.cumulativeFeesUsd = Number((sub.stats.cumulativeFeesUsd + order.feeUsd).toFixed(4));
     } else {
       sub.stats.ordersRejectedByGuard += 1;
     }
@@ -518,15 +531,15 @@ export class CopyStrategyCentre {
       signalReason,
       dataSource: series.source,
       dataProvenance: series.provenance,
-      referencePrice: orderResult.order.filledPrice ?? refPrice,
+      referencePrice: order?.filledPrice ?? refPrice,
       computedQuantity: quantity,
       guardDecision: approved ? "ALLOWED" : "REJECTED",
       guardReason: approved
-        ? `OMNI GUARD approved copied paper ${action} (${orderResult.risk.code}).`
-        : orderResult.order.rejectionReason || orderResult.risk.reason || "Rejected by OMNI GUARD.",
-      paperOrderId: orderResult.order.id,
-      paperOrderStatus: orderResult.order.status,
-      riskAuditId: orderResult.order.riskAuditId || null,
+        ? `OMNI GUARD approved copied paper ${action} (${order?.riskAuditId ?? "VERIFIED"}).`
+        : order?.rejectionReason || orderResult.error || "Rejected by OMNI GUARD.",
+      paperOrderId: order?.id ?? null,
+      paperOrderStatus: order?.status ?? "REJECTED",
+      riskAuditId: order?.riskAuditId || null,
       copyMode: "PAPER_SIGNAL_COPY_ONLY",
       liveBrokerOrderSent: false,
       evaluatedAt: now,

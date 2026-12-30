@@ -91,10 +91,10 @@ export function evaluateIndianBrokerCompliance(registry: OmniverseRegistry): Ind
       id: "ORDER_TAGGING_AND_AUDIT_CHAIN",
       title: "Unique Client Order Tagging & Tamper-Evident Audit Chain",
       regulationRef: "SEBI Algo Order Audit Trail Requirement",
-      status: auditCheck.valid ? "PASS" : "BLOCKED",
-      detail: auditCheck.valid
-        ? `Client order IDs are tagged on every order and OMNI GUARD SHA-256 hash chain is INTACT (${auditCheck.checkedCount} verified entries).`
-        : `OMNI GUARD audit chain verification failed (${auditCheck.brokenAtIndex ?? "unknown"}).`,
+      status: auditCheck.intact ? "PASS" : "BLOCKED",
+      detail: auditCheck.intact
+        ? `Client order IDs are tagged on every order and OMNI GUARD SHA-256 hash chain is INTACT (${auditCheck.checkedEntries} verified entries).`
+        : `OMNI GUARD audit chain verification failed (${auditCheck.brokenAtId ?? "unknown"}).`,
     },
     {
       id: "RETAIL_OPS_THRESHOLD_GUARD",

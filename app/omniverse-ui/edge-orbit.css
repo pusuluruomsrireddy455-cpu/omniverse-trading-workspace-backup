@@ -1,0 +1,329 @@
+/* OMNIVERSE TRADING — Permanent Emerald Edge-Orbit Sparkline
+ * Continuous clockwise perimeter energy orbit (TOP -> RIGHT -> BOTTOM -> LEFT -> TOP)
+ * Palette: Emerald #00FF80 · Neon #39FF14 · Deep Green #008F52 · Canvas #030706
+ * Strictly pointer-events: none, z-index behind interactive application controls.
+ */
+
+:root {
+  --orbit-emerald: #00ff80;
+  --orbit-neon: #39ff14;
+  --orbit-deep: #008f52;
+  --orbit-bg: #030706;
+  --orbit-pad: 10px;
+  --orbit-duration: 11s;
+}
+
+html,
+body {
+  background-color: var(--orbit-bg);
+}
+
+/* Global persistent viewport perimeter layer — sits strictly BEHIND interactive UI controls */
+.edge-orbit-layer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 20;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  contain: layout style paint;
+  background:
+    radial-gradient(420px 180px at 0% 0%, rgba(0, 143, 82, 0.12), transparent 72%),
+    radial-gradient(420px 180px at 100% 0%, rgba(0, 255, 128, 0.08), transparent 72%),
+    radial-gradient(420px 180px at 100% 100%, rgba(0, 143, 82, 0.12), transparent 72%),
+    radial-gradient(420px 180px at 0% 100%, rgba(0, 255, 128, 0.08), transparent 72%);
+}
+
+.edge-orbit-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Subtle recessed perimeter channel (never a bright stationary border) */
+.edge-orbit-track {
+  fill: none;
+  stroke: rgba(0, 143, 82, 0.18);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Synchronized multi-layer tapered comet trail (all heads phase-locked at path s=0 -> 1000) */
+.edge-orbit-stroke {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  will-change: stroke-dashoffset;
+}
+
+.edge-orbit-aura {
+  stroke: var(--orbit-deep);
+  stroke-width: 9;
+  opacity: 0.28;
+  stroke-dasharray: 240 760;
+  animation: edge-orbit-aura-loop var(--orbit-duration) linear infinite;
+}
+
+.edge-orbit-tail-far {
+  stroke: var(--orbit-deep);
+  stroke-width: 3.4;
+  opacity: 0.48;
+  stroke-dasharray: 175 825;
+  animation: edge-orbit-far-loop var(--orbit-duration) linear infinite;
+}
+
+.edge-orbit-tail-mid {
+  stroke: var(--orbit-emerald);
+  stroke-width: 2.6;
+  opacity: 0.78;
+  stroke-dasharray: 110 890;
+  animation: edge-orbit-mid-loop var(--orbit-duration) linear infinite;
+}
+
+.edge-orbit-tail-near {
+  stroke: var(--orbit-neon);
+  stroke-width: 2.3;
+  opacity: 0.96;
+  stroke-dasharray: 52 948;
+  animation: edge-orbit-near-loop var(--orbit-duration) linear infinite;
+}
+
+.edge-orbit-core-tip {
+  stroke: #e4ffef;
+  stroke-width: 2.4;
+  opacity: 1;
+  stroke-dasharray: 16 984;
+  animation: edge-orbit-tip-loop var(--orbit-duration) linear infinite;
+}
+
+/* Negative dashoffset progression moves forward along the clockwise path: TOP -> RIGHT -> BOTTOM -> LEFT -> TOP */
+@keyframes edge-orbit-aura-loop {
+  from { stroke-dashoffset: 240; }
+  to { stroke-dashoffset: -760; }
+}
+@keyframes edge-orbit-far-loop {
+  from { stroke-dashoffset: 175; }
+  to { stroke-dashoffset: -825; }
+}
+@keyframes edge-orbit-mid-loop {
+  from { stroke-dashoffset: 110; }
+  to { stroke-dashoffset: -890; }
+}
+@keyframes edge-orbit-near-loop {
+  from { stroke-dashoffset: 52; }
+  to { stroke-dashoffset: -948; }
+}
+@keyframes edge-orbit-tip-loop {
+  from { stroke-dashoffset: 16; }
+  to { stroke-dashoffset: -984; }
+}
+
+/* GPU-composited moving bright energy head & trailing emerald spark particles */
+.edge-orbit-particles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.edge-orbit-head,
+.edge-orbit-spark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  offset-rotate: auto;
+  will-change: offset-distance, transform, opacity;
+  animation-name: edge-orbit-head-travel;
+  animation-duration: var(--orbit-duration);
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.edge-orbit-head {
+  width: 10px;
+  height: 5px;
+  background: radial-gradient(circle at 65% 50%, #ffffff 0%, #c8ffe0 38%, var(--orbit-neon) 70%, rgba(0, 255, 128, 0) 100%);
+  box-shadow:
+    0 0 8px 2px rgba(232, 255, 242, 0.95),
+    0 0 18px 5px rgba(57, 255, 20, 0.82),
+    0 0 36px 10px rgba(0, 255, 128, 0.55),
+    0 0 60px 16px rgba(0, 143, 82, 0.34);
+}
+
+.edge-orbit-spark {
+  width: 3.5px;
+  height: 3.5px;
+  background: var(--orbit-emerald);
+  box-shadow:
+    0 0 6px 1.5px rgba(57, 255, 20, 0.85),
+    0 0 14px 3px rgba(0, 255, 128, 0.45);
+}
+
+.edge-orbit-spark.sp-1 {
+  width: 4px;
+  height: 4px;
+  background: #c8ffe0;
+  animation:
+    edge-orbit-head-travel var(--orbit-duration) linear -0.16s infinite,
+    edge-spark-drift-a 1.4s ease-in-out infinite alternate;
+}
+
+.edge-orbit-spark.sp-2 {
+  width: 3px;
+  height: 3px;
+  background: var(--orbit-neon);
+  animation:
+    edge-orbit-head-travel var(--orbit-duration) linear -0.38s infinite,
+    edge-spark-drift-b 1.7s ease-in-out infinite alternate;
+}
+
+.edge-orbit-spark.sp-3 {
+  width: 3px;
+  height: 3px;
+  background: var(--orbit-emerald);
+  animation:
+    edge-orbit-head-travel var(--orbit-duration) linear -0.68s infinite,
+    edge-spark-drift-a 2.1s ease-in-out infinite alternate;
+}
+
+.edge-orbit-spark.sp-4 {
+  width: 2.5px;
+  height: 2.5px;
+  background: var(--orbit-emerald);
+  opacity: 0.72;
+  animation:
+    edge-orbit-head-travel var(--orbit-duration) linear -1.04s infinite,
+    edge-spark-drift-b 1.9s ease-in-out infinite alternate;
+}
+
+.edge-orbit-spark.sp-5 {
+  width: 2px;
+  height: 2px;
+  background: var(--orbit-deep);
+  opacity: 0.55;
+  animation:
+    edge-orbit-head-travel var(--orbit-duration) linear -1.48s infinite,
+    edge-spark-drift-a 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes edge-orbit-head-travel {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+
+@keyframes edge-spark-drift-a {
+  0% { transform: translateY(-2.5px) scale(0.8); opacity: 0.35; }
+  50% { transform: translateY(1.5px) scale(1.15); opacity: 0.95; }
+  100% { transform: translateY(-1px) scale(0.75); opacity: 0.45; }
+}
+
+@keyframes edge-spark-drift-b {
+  0% { transform: translateY(2.5px) scale(0.75); opacity: 0.3; }
+  50% { transform: translateY(-2px) scale(1.1); opacity: 0.85; }
+  100% { transform: translateY(1.5px) scale(0.7); opacity: 0.4; }
+}
+
+/* Frame all full-screen application surfaces cleanly inside the outer perimeter channel
+ * so the edge orbit stays visible on every route while strictly behind all interactive controls. */
+.ref-shell {
+  position: relative;
+  z-index: 25;
+  padding: var(--orbit-pad) var(--orbit-pad) var(--orbit-pad) calc(var(--sb-w) + var(--orbit-pad));
+}
+
+.ref-topbar {
+  top: var(--orbit-pad);
+  margin-left: calc(-1 * var(--sb-w));
+  border-radius: 12px 12px 0 0;
+  border-top: 1px solid rgba(0, 255, 128, 0.16);
+  border-left: 1px solid rgba(0, 255, 128, 0.12);
+  border-right: 1px solid rgba(0, 255, 128, 0.12);
+}
+
+.ref-top-nav {
+  left: var(--orbit-pad);
+  top: calc(56px + var(--orbit-pad));
+  bottom: var(--orbit-pad);
+  border-radius: 0 0 0 12px;
+  border-left: 1px solid rgba(0, 255, 128, 0.12);
+  border-bottom: 1px solid rgba(0, 255, 128, 0.12);
+}
+
+.gate-screen {
+  inset: var(--orbit-pad);
+  border-radius: 14px;
+  z-index: 60;
+  border: 1px solid rgba(0, 255, 128, 0.14);
+}
+
+.bm-overlay {
+  inset: var(--orbit-pad);
+  border-radius: 14px;
+  z-index: 70;
+  border: 1px solid rgba(0, 255, 128, 0.18);
+}
+
+@media (max-width: 860px) {
+  :root {
+    --orbit-pad: 6px;
+    --orbit-duration: 9.5s;
+  }
+
+  .ref-shell {
+    padding: var(--orbit-pad);
+  }
+
+  .ref-topbar {
+    margin-left: 0;
+    top: var(--orbit-pad);
+    border-radius: 10px 10px 0 0;
+  }
+
+  .ref-top-nav {
+    position: static;
+    left: auto;
+    top: auto;
+    bottom: auto;
+    border-radius: 0;
+    border-left: 0;
+    border-bottom: 0;
+  }
+
+  .gate-screen,
+  .bm-overlay {
+    border-radius: 10px;
+  }
+}
+
+/* Reduced-motion accessibility: gracefully pause travelling energy and preserve subtle static emerald edge */
+@media (prefers-reduced-motion: reduce) {
+  .edge-orbit-stroke,
+  .edge-orbit-head,
+  .edge-orbit-spark {
+    animation: none !important;
+  }
+
+  .edge-orbit-head,
+  .edge-orbit-spark,
+  .edge-orbit-core-tip,
+  .edge-orbit-tail-near {
+    opacity: 0;
+  }
+
+  .edge-orbit-track {
+    stroke: rgba(0, 255, 128, 0.28);
+    stroke-width: 1.5;
+  }
+
+  .edge-orbit-aura {
+    stroke-dasharray: none;
+    opacity: 0.16;
+  }
+}

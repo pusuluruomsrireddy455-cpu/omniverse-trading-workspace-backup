@@ -124,10 +124,10 @@ export function buildLiveSystemAuditReport(
     {
       id: "RISK_ENGINE_OMNI_GUARD",
       area: "Risk Engine (OMNI GUARD) & Paper Lock",
-      status: auditChain.valid ? "PASS" : "FAIL",
+      status: auditChain.intact ? "PASS" : "FAIL",
       summary: `OMNI GUARD enforces max position/portfolio exposure, max order notional, daily loss limit, max drawdown, duplicate-order protection, emergency kill switch, and SHA-256 hash-chained audit logs.`,
       evidence: [
-        `Audit chain valid: ${auditChain.valid} (${auditChain.checkedCount} entries)`,
+        `Audit chain intact: ${auditChain.intact} (${auditChain.checkedEntries} entries)`,
         `Kill switch engaged: ${registry.guard.getKillSwitch().engaged}`,
         `PAPER_TRADING_ONLY=true enforced`,
       ],

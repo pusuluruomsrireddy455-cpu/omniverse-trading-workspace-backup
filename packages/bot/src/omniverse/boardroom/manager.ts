@@ -644,6 +644,7 @@ export class BoardroomManager {
 
     this.meetings.unshift(meeting);
     if (this.meetings.length > 50) this.meetings.length = 50;
+    meeting.minutesMarkdown = this.buildMinutesMarkdown(meeting);
     this.persist();
     return meeting;
   }
@@ -765,6 +766,7 @@ export class BoardroomManager {
       meeting.discussion = [meeting.discussion[0], ...meeting.discussion.slice(-159)];
     }
 
+    meeting.minutesMarkdown = this.buildMinutesMarkdown(meeting);
     this.persist();
     return { ok: true, meeting, orchestration };
   }

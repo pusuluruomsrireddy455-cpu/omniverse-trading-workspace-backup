@@ -201,10 +201,11 @@ export async function executePermittedAgentTool(
         break;
       }
       case "inspect_automation_rules": {
-        const rules = registry.automation.listRules();
+        const autoState = registry.automation.getState();
+        const rules = autoState.rules;
         const active = rules.filter((r) => r.enabled).length;
-        summary = `${rules.length} paper automation rule(s) total, ${active} enabled (PAPER_TRADING_ONLY).`;
-        data = { totalRules: rules.length, enabledRules: active };
+        summary = `${rules.length} paper automation rule(s) total, ${active} enabled (globalEnabled=${autoState.globalEnabled}, PAPER_TRADING_ONLY).`;
+        data = { totalRules: rules.length, enabledRules: active, globalEnabled: autoState.globalEnabled };
         break;
       }
       case "inspect_predict_telemetry": {
@@ -236,42 +237,43 @@ export async function executePermittedAgentTool(
       case "inspect_risk_limits": {
         const limits = registry.guard.getLimits();
         const ks = registry.guard.getKillSwitch();
-        summary = `KillSwitch=${ks.engaged ? "ENGAGED" : "DISARMED"}, maxOrderNotional=$${limits.maxOrderNotionalUsd}, maxDailyLoss=${limits.maxDailyLossPct}%, maxDrawdown=${limits.maxDrawdownPct}%.`;
+        summary = `KillSwitch=${ks.engaged ? "ENGAGED" : "DISARMED"}, maxOrderNotional=$${limits.maxOrderNotionalUsd}, dailyLossLimit=$${limits.dailyLossLimitUsd}, maxDrawdown=${limits.maxDrawdownPct}%.`;
         data = { killSwitchEngaged: ks.engaged, limits };
         break;
       }
       case "verify_audit_chain": {
         const check = registry.guard.verifyAuditChain();
-        summary = `Audit hash chain valid=${check.valid} (${check.checkedCount} entries verified).`;
-        data = { valid: check.valid, checkedCount: check.checkedCount };
+        summary = `Audit hash chain intact=${check.intact} (${check.checkedEntries} entries verified).`;
+        data = { intact: check.intact, checkedEntries: check.checkedEntries, brokenAtId: check.brokenAtId };
         break;
       }
       case "inspect_trading_mode_gate": {
-        const gate = registry.tradingMode.getStatus(registry);
-        summary = `ActiveMode=${gate.activeMode}, liveAllowed=${gate.liveExecutionAllowed}, paperLock=PAPER_TRADING_ONLY.`;
-        data = { activeMode: gate.activeMode, liveExecutionAllowed: gate.liveExecutionAllowed };
+        const gate = await registry.tradingMode.getStatus(registry);
+        summary = `ActiveMode=${gate.mode}, liveAllowed=${!gate.paperTradingOnly}, paperLock=PAPER_TRADING_ONLY.`;
+        data = { activeMode: gate.mode, liveExecutionAllowed: !gate.paperTradingOnly, paperTradingOnly: gate.paperTradingOnly };
         break;
       }
       case "inspect_india_paper_reconciliation": {
         const snap = registry.indiaPaper.getSnapshot("india-paper");
+        const rec = snap?.reconciliation;
         summary = snap
-          ? `INR portfolio equity=₹${snap.equityInr.toFixed(2)}, cash=₹${snap.cashInr.toFixed(2)}, reconciled=${snap.reconciliation.reconciled}, discrepancy=₹${snap.reconciliation.discrepancyInr.toFixed(2)}.`
+          ? `INR portfolio equity=₹${snap.equityInr.toFixed(2)}, cash=₹${snap.cashInr.toFixed(2)}, reconciled=${rec?.reconciled ?? "N/A"}, discrepancy=₹${(rec?.discrepancyInr ?? 0).toFixed(2)}.`
           : "INR paper portfolio snapshot unavailable.";
         data = snap
           ? {
               equityInr: snap.equityInr,
               cashInr: snap.cashInr,
-              reconciled: snap.reconciliation.reconciled,
-              discrepancyInr: snap.reconciliation.discrepancyInr,
+              reconciled: rec?.reconciled ?? null,
+              discrepancyInr: rec?.discrepancyInr ?? null,
               openPositions: snap.positions.length,
             }
           : { available: false };
         break;
       }
       case "inspect_global_paper_account": {
-        const acct = registry.execute.getAccount();
-        summary = `Global USD paper account cash=$${acct.cashUsd.toFixed(2)}, orders=${acct.orders.length}, fills=${acct.fills.length}.`;
-        data = { cashUsd: acct.cashUsd, orders: acct.orders.length, fills: acct.fills.length };
+        const acct = registry.execute.getSnapshot();
+        summary = `Global USD paper account cash=$${acct.cashUsd.toFixed(2)}, orders=${acct.orders.length}, fills=${acct.trades.length}.`;
+        data = { cashUsd: acct.cashUsd, orders: acct.orders.length, fills: acct.trades.length };
         break;
       }
       case "inspect_engine_telemetry": {

@@ -80,7 +80,7 @@ export function registerCopyStrategyRoutes(fastify: FastifyInstance, adminAuth: 
       safety: registry.copyStrategy.getRuntimeSafetyFlags(),
       subscriptions: registry.copyStrategy.listSubscriptions(),
       recentSignals: registry.copyStrategy.listSignalHistory(undefined, 50),
-      accountEquityUsd: registry.execute.getAccount().equityUsd,
+      accountEquityUsd: registry.execute.getSnapshot().equityUsd,
       generatedAt: Date.now(),
     };
   });

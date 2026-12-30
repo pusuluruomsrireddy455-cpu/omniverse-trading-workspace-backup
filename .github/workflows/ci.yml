@@ -7,16 +7,26 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
+  CI: "true"
   PAPER_TRADING_ONLY: "true"
+  LIVE_TRADING_ENABLED: "false"
 
 jobs:
   verify:
+    name: Verify Build, Lint, Typecheck & Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,7 +36,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install dependencies
+      - name: Cache npm download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'app/package.json', 'packages/*/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Install workspace dependencies
         run: npm install --no-audit --no-fund
 
       - name: Generate Prisma client
@@ -35,14 +53,20 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Lint
+      - name: Lint codebase
         run: npm run lint
 
-      - name: Run unit & integration tests (isolated)
+      - name: Verify frontend JavaScript syntax
+        run: |
+          for file in app/omniverse-ui/*.js; do
+            node --check "$file"
+          done
+
+      - name: Run unit & integration tests (isolated SQLite DB)
         run: |
           TMPDB="$(mktemp "${RUNNER_TEMP:-/tmp}/omniverse-ci-XXXXXX.db")"
           trap 'rm -f "$TMPDB" "$TMPDB-wal" "$TMPDB-shm" "$TMPDB-journal"' EXIT
-          DATABASE_URL="file:$TMPDB" npx prisma migrate deploy --schema=packages/prisma/src/schema.prisma
+          DATABASE_URL="file:$TMPDB" npm run db:migrate
           DATABASE_URL="file:$TMPDB" npx vitest run --exclude '**/processing/executors/**'
 
       - name: Build production bundle

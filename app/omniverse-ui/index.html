@@ -18,8 +18,36 @@
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/dashboard-skin.css" />
     <link rel="stylesheet" href="/boardroom-meeting.css" />
+    <link rel="stylesheet" href="/edge-orbit.css" />
   </head>
   <body data-view="overview" data-gate="intro">
+    <!-- PERMANENT GLOBAL EMERALD EDGE-ORBIT SPARKLINE (TOP -> RIGHT -> BOTTOM -> LEFT -> TOP) -->
+    <div id="emerald-edge-orbit" class="edge-orbit-layer" aria-hidden="true">
+      <svg id="edge-orbit-svg" class="edge-orbit-svg" viewBox="0 0 1280 720" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <filter id="edge-orbit-blur-wide" x="-8%" y="-8%" width="116%" height="116%">
+            <feGaussianBlur stdDeviation="5.5" />
+          </filter>
+          <filter id="edge-orbit-blur-soft" x="-5%" y="-5%" width="110%" height="110%">
+            <feGaussianBlur stdDeviation="2.2" />
+          </filter>
+        </defs>
+        <path class="edge-orbit-track" data-orbit-path="track" pathLength="1000" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+        <path class="edge-orbit-stroke edge-orbit-aura" data-orbit-path="aura" pathLength="1000" filter="url(#edge-orbit-blur-wide)" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+        <path class="edge-orbit-stroke edge-orbit-tail-far" data-orbit-path="far" pathLength="1000" filter="url(#edge-orbit-blur-soft)" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+        <path class="edge-orbit-stroke edge-orbit-tail-mid" data-orbit-path="mid" pathLength="1000" filter="url(#edge-orbit-blur-soft)" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+        <path class="edge-orbit-stroke edge-orbit-tail-near" data-orbit-path="near" pathLength="1000" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+        <path class="edge-orbit-stroke edge-orbit-core-tip" data-orbit-path="tip" pathLength="1000" d="M 21 5 L 1259 5 A 16 16 0 0 1 1275 21 L 1275 699 A 16 16 0 0 1 1259 715 L 21 715 A 16 16 0 0 1 5 699 L 5 21 A 16 16 0 0 1 21 5 Z" />
+      </svg>
+      <div class="edge-orbit-particles" aria-hidden="true">
+        <span class="edge-orbit-head" data-orbit-particle="head"></span>
+        <span class="edge-orbit-spark sp-1" data-orbit-particle="sp1"></span>
+        <span class="edge-orbit-spark sp-2" data-orbit-particle="sp2"></span>
+        <span class="edge-orbit-spark sp-3" data-orbit-particle="sp3"></span>
+        <span class="edge-orbit-spark sp-4" data-orbit-particle="sp4"></span>
+        <span class="edge-orbit-spark sp-5" data-orbit-particle="sp5"></span>
+      </div>
+    </div>
     <!-- SCREEN 1 — 2-STAGE CINEMATIC WEBSITE OPENING -->
     <!--   Stage 1: Full-screen cinematic MP4 video (with graceful Scene 1 -> Scene 2 visual fallback) -->
     <!--   Stage 2: Exact 25-second emerald circular countdown strictly AFTER Stage 1 finishes -->
@@ -346,6 +374,7 @@
 
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
+    <script src="/edge-orbit.js" defer></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

@@ -180,6 +180,7 @@ export interface BoardroomMeeting {
     summary: string;
   }>;
   finalMinutes: string | null;
+  minutesMarkdown?: string;
   riskAlerts: string[];
   unavailableItems: string[];
   orchestration?: BoardroomOrchestrationSummary;

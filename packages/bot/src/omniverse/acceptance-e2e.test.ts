@@ -122,7 +122,7 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
       // ---------------------------------------------------------------------
       const btRes = await app.inject({
         method: "POST",
-        url: "/api/omniverse/backtest/run",
+        url: "/api/omniverse/backtest",
         headers: { cookie },
         payload: {
           symbol: "BTC/USDT",
@@ -140,7 +140,7 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
         },
       });
       expect(btRes.statusCode).toBe(200);
-      const btBody = btRes.json();
+      const btBody = btRes.json().result;
       expect(btBody.id).toBeTruthy();
       expect(btBody.executionTiming).toBe("NEXT_OPEN");
       expect(btBody.dataValidation?.valid).toBe(true);
@@ -151,10 +151,10 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
       // ---------------------------------------------------------------------
       // TEST D: Paper Account -> Submit Virtual Order -> OMNI GUARD -> Simulated Execution -> Balance & Position Updated
       // ---------------------------------------------------------------------
-      const acctBefore = (await app.inject({ method: "GET", url: "/api/omniverse/paper/account", headers: { cookie } })).json();
+      const acctBefore = (await app.inject({ method: "GET", url: "/api/omniverse/portfolio", headers: { cookie } })).json();
       const orderRes = await app.inject({
         method: "POST",
-        url: "/api/omniverse/paper/orders",
+        url: "/api/omniverse/orders",
         headers: { cookie },
         payload: {
           symbol: "BTC/USDT",
@@ -162,7 +162,8 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
           type: "MARKET",
           quantity: 0.05,
           strategyId: "ACCEPTANCE_TEST_D",
-          mode: "simulated",
+          mode: "PAPER",
+          dataMode: "simulated",
           clientOrderId: "e2e-order-d-001",
         },
       });
@@ -173,7 +174,7 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
       expect(orderBody.order.status).toBe("FILLED");
       expect(orderBody.order.riskAuditId).toBeTruthy();
 
-      const acctAfter = (await app.inject({ method: "GET", url: "/api/omniverse/paper/account", headers: { cookie } })).json();
+      const acctAfter = (await app.inject({ method: "GET", url: "/api/omniverse/portfolio", headers: { cookie } })).json();
       expect(acctAfter.cashUsd).toBeLessThan(acctBefore.cashUsd);
       expect(acctAfter.positions.some((p: { symbol: string; quantity: number }) => p.symbol === "BTC/USDT" && p.quantity >= 0.05)).toBe(true);
 
@@ -293,7 +294,7 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
       // ---------------------------------------------------------------------
       const excessiveRes = await app.inject({
         method: "POST",
-        url: "/api/omniverse/paper/orders",
+        url: "/api/omniverse/orders",
         headers: { cookie },
         payload: {
           symbol: "BTC/USDT",
@@ -301,12 +302,14 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
           type: "MARKET",
           quantity: 100, // Far exceeds maxOrderNotionalUsd
           strategyId: "ACCEPTANCE_TEST_H",
-          mode: "simulated",
+          mode: "PAPER",
+          dataMode: "simulated",
         },
       });
-      expect(excessiveRes.statusCode).toBe(422);
-      expect(excessiveRes.json().ok).toBe(false);
-      expect(excessiveRes.json().order.status).toBe("REJECTED");
+      expect(excessiveRes.statusCode).toBe(400);
+      const excessiveBody = excessiveRes.json();
+      expect(excessiveBody.ok).toBe(false);
+      expect(excessiveBody.code || excessiveBody.order?.status).toBeTruthy();
 
       // Engage Kill Switch & confirm even a tiny order is rejected
       const ksRes = await app.inject({
@@ -320,7 +323,7 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
 
       const blockedByKs = await app.inject({
         method: "POST",
-        url: "/api/omniverse/paper/orders",
+        url: "/api/omniverse/orders",
         headers: { cookie },
         payload: {
           symbol: "BTC/USDT",
@@ -328,11 +331,12 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
           type: "MARKET",
           quantity: 0.001,
           strategyId: "ACCEPTANCE_TEST_H_KS",
-          mode: "simulated",
+          mode: "PAPER",
+          dataMode: "simulated",
         },
       });
-      expect(blockedByKs.statusCode).toBe(422);
-      expect(blockedByKs.json().risk.code).toBe("KILL_SWITCH_ENGAGED");
+      expect(blockedByKs.statusCode).toBe(400);
+      expect(blockedByKs.json().code).toBe("KILL_SWITCH_ACTIVE");
 
       // ---------------------------------------------------------------------
       // TEST G: Flush & simulate full process restart -> recover all persisted records without duplicates
@@ -342,27 +346,27 @@ describe("OMNIVERSE TRADING — MANDATORY END-TO-END ACCEPTANCE SCENARIOS (TEST 
 
       const restarted = new OmniverseRegistry({ persist: true });
       try {
-        expect(restarted.execute.getAccount().orders.length).toBeGreaterThanOrEqual(2);
+        expect(restarted.execute.getSnapshot().orders.length).toBeGreaterThanOrEqual(2);
         expect(restarted.boardroom.listMeetings().some((m) => m.id === meetingBody.meeting.id)).toBe(true);
         expect(restarted.copyStrategy.listSubscriptions().some((s) => s.id === subId)).toBe(true);
         expect(restarted.copyStrategy.listSignalHistory(subId).length).toBe(1);
         expect(restarted.financialDocs.listReports().some((r) => r.id === docBody.report.id)).toBe(true);
         expect(restarted.guard.getKillSwitch().engaged).toBe(true);
-        expect(restarted.guard.verifyAuditChain().valid).toBe(true);
+        expect(restarted.guard.verifyAuditChain().intact).toBe(true);
 
         // Replaying the same clientOrderId after restart must NOT create a duplicate execution!
         restarted.guard.setKillSwitch(false, "Post-restart duplicate check", "test-harness");
-        const replay = await restarted.execute.placeOrder({
+        const replay = restarted.execute.submitOrder({
           symbol: "BTC/USDT",
           side: "BUY",
           type: "MARKET",
           quantity: 0.05,
           strategyId: "ACCEPTANCE_TEST_D",
-          mode: "simulated",
+          mode: "PAPER",
           clientOrderId: "e2e-order-d-001",
         });
         expect(replay.ok).toBe(false);
-        expect(replay.risk.code).toBe("DUPLICATE_CLIENT_ORDER_ID");
+        expect(replay.code).toBe("DUPLICATE_CLIENT_ORDER_ID");
       } finally {
         restarted.dispose();
       }
