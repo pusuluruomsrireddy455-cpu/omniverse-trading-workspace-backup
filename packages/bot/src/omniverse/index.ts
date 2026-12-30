@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./india-market.js";
 export * from "./omni-data.js";
 export * from "./omni-quant.js";
 export * from "./omni-intelligence.js";
@@ -21,7 +22,6 @@ export * from "./ops/structured-logger.js";
 export * from "./ops/backup-manager.js";
 export * from "./ops/health-monitor.js";
 export * from "./ops/soak-harness.js";
-export * from "./india-market.js";
 export * from "./india-paper.js";
 export * from "./paper-automation.js";
 export * from "./brokers/types.js";
@@ -37,7 +37,18 @@ export * from "./autonomous-pipeline.js";
 export * from "./pipeline-routes.js";
 export * from "./market-scheduler.js";
 export * from "./scheduler-routes.js";
-export * from "./providers/market-data-provider.js";
+export {
+  AUTHORIZED_PROVIDER_CATALOG,
+  OmniDataProviderAdapter,
+  buildExternalResearchLinks,
+  type ExternalResearchLink,
+  type MarketDataProvider as ModularMarketDataProvider,
+  type ProviderAnnouncement,
+  type ProviderCompanyInfo,
+  type ProviderEvaluationEntry,
+  type ProviderHealthStatus,
+  type ProviderNewsItem,
+} from "./providers/market-data-provider.js";
 export * from "./trading-mode/types.js";
 export * from "./trading-mode/upstox-execution-adapter.js";
 export * from "./trading-mode/trading-mode-gate.js";

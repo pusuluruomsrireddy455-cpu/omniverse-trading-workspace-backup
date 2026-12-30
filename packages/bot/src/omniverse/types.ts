@@ -450,8 +450,10 @@ export interface RiskValidationRequest {
   currentPositionNotional: number;
   totalOpenNotional: number;
   strategyId?: string;
+  isDirectlyTradable?: boolean;
   priceProvenance?: DataProvenance;
   priceTimestamp?: number | null;
+  isStaleQuote?: boolean;
   allowStaleForTesting?: boolean;
 }
 
@@ -472,9 +474,25 @@ export interface PaperOrderRequest {
   priceSource?: string;
   priceProvenance?: DataProvenance;
   priceTimestamp?: number | null;
+  isStaleQuote?: boolean;
   strategyId?: string;
   clientOrderId?: string; // Optional idempotency key to prevent duplicate submissions
   mode?: string; // Explicitly checked to reject non-paper modes
+}
+
+export interface PaperOrderEstimatedCharges {
+  exchange: "NSE" | "BSE";
+  currency: "INR";
+  brokerageInr: number;
+  sttInr: number;
+  exchangeTxnChargeInr: number;
+  sebiFeeInr: number;
+  stampDutyInr: number;
+  gstInr: number;
+  totalChargesInr: number;
+  effectiveBps: number;
+  isEstimate: true;
+  disclaimer: string;
 }
 
 export interface PaperOrder {
@@ -499,6 +517,10 @@ export interface PaperOrder {
   updatedAt: number;
   executionMode: "PAPER_ONLY";
   rejectionReason?: string;
+  currency?: string;
+  exchange?: string;
+  warning?: string;
+  estimatedCharges?: PaperOrderEstimatedCharges;
 }
 
 export interface PaperPosition {
@@ -513,6 +535,8 @@ export interface PaperPosition {
   realizedPnlUsd: number;
   priceProvenance?: DataProvenance;
   priceTimestamp?: number | null;
+  currency?: string;
+  exchange?: string;
   updatedAt: number;
 }
 
@@ -532,6 +556,8 @@ export interface PaperTrade {
   priceTimestamp?: number | null;
   executedAt: number;
   executionMode: "PAPER_ONLY";
+  currency?: string;
+  exchange?: string;
 }
 
 export interface JournalEntry {

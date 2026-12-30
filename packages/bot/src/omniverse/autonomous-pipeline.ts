@@ -345,14 +345,14 @@ export class AutonomousPipelineController {
     const { signals } = registry.quant.generateSignals(strategyId, candles, defaultParams);
     const lastSignal = signals.length > 0 ? signals[signals.length - 1] : null;
     const actionableSide: "BUY" | "SELL" | null =
-      lastSignal && (lastSignal.signal === "BUY" || lastSignal.signal === "SELL") ? lastSignal.signal : null;
+      lastSignal === "BUY" || lastSignal === "SELL" ? lastSignal : null;
     steps.push({
       step: 3,
       engineId: "OMNI_QUANT",
       ...PLAIN_ENGINE_LABELS.OMNI_QUANT,
       status: "PASSED",
       plainSummary: actionableSide
-        ? `Strategy "${def?.name ?? strategyId}" suggested a possible ${actionableSide} signal for ${symbol}: ${lastSignal?.rationale ?? ""}`
+        ? `Strategy "${def?.name ?? strategyId}" suggested a possible ${actionableSide} signal for ${symbol} based on its deterministic rules.`
         : `Strategy "${def?.name ?? strategyId}" found no clear BUY or SELL signal for ${symbol} today — waiting patiently.`,
       durationMs: Number((performance.now() - t3).toFixed(2)),
       details: { strategy: strategyId, signal: actionableSide ?? "HOLD" },
@@ -626,7 +626,7 @@ export class AutonomousPipelineController {
       );
     }
 
-    const avgPx = orderRes.order.avgFilledPrice ?? orderRes.order.referencePrice;
+    const avgPx = orderRes.order.avgFilledPrice ?? orderRes.order.limitPrice ?? 0;
     steps.push({
       step: 7,
       engineId: "OMNI_EXECUTE",
@@ -646,7 +646,7 @@ export class AutonomousPipelineController {
       ...PLAIN_ENGINE_LABELS.OMNI_PERFORMANCE,
       status: "PASSED",
       plainSummary: afterPf
-        ? `Updated your virtual portfolio value to ${formatInr(afterPf.equityInr)} (${afterPf.reconciliation.reconciled ? "balanced ₹0.00 diff" : "check reconciliation"}).`
+        ? `Updated your virtual portfolio value to ${formatInr(afterPf.equityInr)} (${afterPf.reconciliation?.reconciled ? "balanced ₹0.00 diff" : "check reconciliation"}).`
         : "Recorded simulated trade.",
       durationMs: Number((performance.now() - t8).toFixed(2)),
     });
@@ -705,7 +705,7 @@ export class AutonomousPipelineController {
         totalNetPnlInr: pf ? Number((pf.equityInr - pf.initialCashInr).toFixed(2)) : 0,
         totalNetPnlFormatted: formatInr(pf ? pf.equityInr - pf.initialCashInr : 0),
         openPositions: pf?.positions.length ?? 0,
-        reconciled: pf?.reconciliation.reconciled ?? true,
+        reconciled: pf?.reconciliation?.reconciled ?? true,
       },
       riskStatus: {
         killSwitchEngaged: ks.engaged,
@@ -717,7 +717,7 @@ export class AutonomousPipelineController {
         name: e.name,
         status: e.status,
         errorCount: e.errorCount,
-        lastError: e.lastError,
+        lastError: e.recentErrors[0]?.message ?? null,
       })),
       disclaimer: "Virtual paper-trading report only. Zero real money involved. Past results never guarantee future returns.",
     };

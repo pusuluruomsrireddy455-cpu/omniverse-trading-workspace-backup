@@ -54,7 +54,8 @@ export const PRODUCT_CATALOG: ProductDefinition[] = [
     dataClassification: "PUBLIC_MARKET_AND_SIMULATED_DATA",
     limitations: [
       "Excludes order-book depth, news feeds, and fundamental filings.",
-      "Public crypto feeds are read-only; equity/FX adapters are delayed; SIMULATED data is strictly synthetic.",
+      "Public crypto feeds are read-only; equity/FX adapters (including NSE/BSE via Yahoo Finance) are DELAYED; SIMULATED data is strictly synthetic.",
+      "Indian benchmark and sector indices (e.g. NIFTY 50, NIFTY BANK, SENSEX) are read-only reference series and are not directly tradable.",
       "Technical observations are descriptive analytics and do not predict future prices.",
     ],
   },

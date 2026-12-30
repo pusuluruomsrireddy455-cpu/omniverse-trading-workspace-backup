@@ -666,7 +666,8 @@ export class MarketSchedulerService {
                   backgroundScan: isBackground,
                 });
                 if (inst && series.candles.length >= 20) {
-                  const quant = registry.quant.analyze(job.symbol, "1d", series.candles);
+                  const indicators = registry.quant.computeIndicators(series.candles);
+                  const stats = registry.quant.computeStats(series.candles, "1d");
                   const n = series.candles.length;
                   const lastBar = series.candles[n - 1]!;
                   const prevBar = series.candles[n - 2] ?? lastBar;
@@ -676,8 +677,8 @@ export class MarketSchedulerService {
                     series.candles.slice(-20).reduce((acc, b) => acc + b.volume, 0) / 20;
                   const volumeRatio = avgVol > 0 ? Math.round((lastBar.volume / avgVol) * 100) / 100 : null;
                   const unusualVolume = volumeRatio !== null && volumeRatio >= 1.8;
-                  const ema12 = quant.indicators.ema12[n - 1];
-                  const ema26 = quant.indicators.ema26[n - 1];
+                  const ema12 = indicators.ema12[n - 1];
+                  const ema26 = indicators.ema26[n - 1];
                   const trend =
                     ema12 != null && ema26 != null
                       ? ema12 > ema26 * 1.002
@@ -695,7 +696,7 @@ export class MarketSchedulerService {
                     price: quote.price,
                     currency: quote.currency,
                     changePct,
-                    volatilityPct: quant.summary.annualizedVolatilityPct,
+                    volatilityPct: stats?.annualizedVolatilityPct ?? null,
                     volumeRatio,
                     trend,
                     unusualVolume,

@@ -175,32 +175,34 @@ export function registerGlobalMarketRoutes(fastify: FastifyInstance, adminAuth: 
 
     const series = await registry.data.getMarketSeries({ symbol: inst.symbol, timeframe, limit, mode });
     // Compute indicators internally via E3 OMNI_QUANT to conserve external API credits!
-    const analysis =
-      series.candles.length >= 20 ? registry.quant.analyze(inst.symbol, timeframe, series.candles) : null;
+    const indicators = series.candles.length >= 20 ? registry.quant.computeIndicators(series.candles) : null;
+    const stats = series.candles.length >= 20 ? registry.quant.computeStats(series.candles, timeframe) : null;
     const regime =
-      series.candles.length >= 30 ? registry.intelligence.analyzeMarket(inst.symbol, timeframe, series.candles) : null;
+      series.candles.length >= 30
+        ? registry.intelligence.analyze(inst.symbol, timeframe, series.candles, series.provenance)
+        : null;
 
     return {
       ok: true,
       instrument: inst,
       series,
-      quantSummary: analysis
+      quantSummary: indicators
         ? {
-            summary: analysis.summary,
-            latestRsi14: analysis.indicators.rsi14[analysis.indicators.rsi14.length - 1] ?? null,
-            latestAtr14: analysis.indicators.atr14[analysis.indicators.atr14.length - 1] ?? null,
-            latestSma20: analysis.indicators.sma20[analysis.indicators.sma20.length - 1] ?? null,
-            latestEma12: analysis.indicators.ema12[analysis.indicators.ema12.length - 1] ?? null,
-            latestEma26: analysis.indicators.ema26[analysis.indicators.ema26.length - 1] ?? null,
+            summary: stats,
+            latestRsi14: indicators.rsi14[indicators.rsi14.length - 1] ?? null,
+            latestAtr14: indicators.atr14[indicators.atr14.length - 1] ?? null,
+            latestSma20: indicators.sma20[indicators.sma20.length - 1] ?? null,
+            latestEma12: indicators.ema12[indicators.ema12.length - 1] ?? null,
+            latestEma26: indicators.ema26[indicators.ema26.length - 1] ?? null,
           }
         : null,
       intelligenceSummary: regime
         ? {
             regime: regime.regime,
-            confidence: regime.regimeConfidence,
             trendStrength: regime.trendStrength,
-            volatilityState: regime.volatilityState,
-            narrative: regime.narrative,
+            volatilityAnnualizedPct: regime.volatilityAnnualizedPct,
+            observations: regime.keyObservations,
+            narrative: regime.keyObservations[0] ?? null,
           }
         : null,
     };
@@ -264,9 +266,9 @@ export function registerGlobalMarketRoutes(fastify: FastifyInstance, adminAuth: 
 
     const converted = router.convertWithVerifiedRates(amount, from, to, fxQuotes);
     if (!converted.ok) {
-      return reply.status(422).send({ ok: false, amount, from, to, ...converted });
+      return reply.status(422).send({ amount, from, to, ...converted });
     }
-    return { ok: true, amount, from, to, ...converted };
+    return { amount, from, to, ...converted };
   });
 
   // 6. Cross-Provider Source Discrepancy Check (Admin Protected)

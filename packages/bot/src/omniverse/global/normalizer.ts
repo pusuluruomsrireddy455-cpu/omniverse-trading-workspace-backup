@@ -165,7 +165,11 @@ export function detectGlobalMarketSession(instrument: Instrument, nowMs = Date.n
   }
   if (instrument.marketClass === "NSE_BSE") {
     const s = getIndianMarketSession(instrument.exchange === "BSE" ? "BSE" : "NSE", nowMs);
-    return { session: s.session, timezone: "Asia/Kolkata", reason: s.reason };
+    return {
+      session: s.session,
+      timezone: "Asia/Kolkata",
+      reason: s.isHoliday ? (s.holidayName ?? "Exchange holiday") : s.calendarNote,
+    };
   }
   if (instrument.marketClass === "FOREX" || instrument.marketClass === "COMMODITIES") {
     // Spot FX & global futures trade Sun 22:00 UTC through Fri 22:00 UTC

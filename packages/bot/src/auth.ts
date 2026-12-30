@@ -133,6 +133,16 @@ export class AuthRateLimiter {
 export const SESSION_COOKIE_NAME = "omniverse_session";
 export const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours absolute expiration
 const MAX_ACTIVE_SESSIONS = 100;
+const MAX_REVOKED_SESSIONS = 1_000;
+const SESSION_TOKEN_VERSION = 1;
+
+export type SameSiteMode = "Strict" | "Lax" | "None";
+
+export interface SessionCookiePolicy {
+  sameSite: SameSiteMode;
+  secure: boolean;
+  partitioned: boolean;
+}
 
 export interface AdminSessionRecord {
   id: string;
@@ -148,6 +158,11 @@ export interface AdminLoginResult {
   expiresAt?: number;
   code?: "ADMIN_AUTH_DISABLED" | "RATE_LIMITED" | "INVALID_PASSWORD";
   error?: string;
+}
+
+export interface AdminAuthenticatorOptions {
+  sessionTtlMs?: number;
+  now?: () => number;
 }
 
 export type AdminAuthenticator = {
@@ -188,47 +203,111 @@ export function parseCookieValue(cookieHeader: string | string[] | undefined, na
 }
 
 /**
- * Build Set-Cookie header for an HttpOnly, SameSite=Strict admin session cookie.
- * Adds Secure attribute automatically over HTTPS or when FORCE_SECURE_COOKIE=true.
+ * Resolve consistent, secure session cookie attributes for the current transport & environment:
+ * - Over HTTPS (production Cloud Run, Google AI Studio cross-site preview iframe):
+ *   defaults to SameSite=None; Secure; Partitioned (CHIPS) so cookies work reliably
+ *   inside cross-site HTTPS iframes AND standalone HTTPS tabs while remaining partitioned
+ *   per top-level site. Operators may override via COOKIE_SAME_SITE=Strict|Lax|None.
+ * - Over plain HTTP (local dev http://localhost:3000):
+ *   never emits SameSite=None without Secure (rejected by browsers); defaults to SameSite=Lax.
  */
-export function buildSessionCookieHeader(sessionId: string, expiresAtMs: number, isSecure: boolean): string {
+export function resolveSessionCookiePolicy(
+  isSecure: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): SessionCookiePolicy {
+  const configured = env.COOKIE_SAME_SITE?.trim().toLowerCase();
+  if (!isSecure) {
+    if (configured === "strict") {
+      return { sameSite: "Strict", secure: false, partitioned: false };
+    }
+    return { sameSite: "Lax", secure: false, partitioned: false };
+  }
+  if (configured === "strict") {
+    return { sameSite: "Strict", secure: true, partitioned: false };
+  }
+  if (configured === "lax") {
+    return { sameSite: "Lax", secure: true, partitioned: false };
+  }
+  return { sameSite: "None", secure: true, partitioned: true };
+}
+
+/**
+ * Build Set-Cookie header for an HttpOnly signed admin session cookie.
+ * Uses consistent Path=/, HttpOnly, SameSite, Secure, and Partitioned attributes.
+ */
+export function buildSessionCookieHeader(
+  sessionId: string,
+  expiresAtMs: number,
+  isSecure: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const maxAge = Math.max(1, Math.floor((expiresAtMs - Date.now()) / 1000));
+  const policy = resolveSessionCookiePolicy(isSecure, env);
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}`,
     "Path=/",
     `Max-Age=${maxAge}`,
     "HttpOnly",
-    "SameSite=Strict",
+    `SameSite=${policy.sameSite}`,
   ];
-  if (isSecure) attrs.push("Secure");
+  if (policy.secure) attrs.push("Secure");
+  if (policy.partitioned) attrs.push("Partitioned");
   return attrs.join("; ");
 }
 
-export function buildClearSessionCookieHeader(isSecure: boolean): string {
+/**
+ * Build Set-Cookie header to clear the admin session cookie with matching attributes.
+ */
+export function buildClearSessionCookieHeader(
+  isSecure: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const policy = resolveSessionCookiePolicy(isSecure, env);
   const attrs = [
     `${SESSION_COOKIE_NAME}=`,
     "Path=/",
     "Max-Age=0",
     "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
     "HttpOnly",
-    "SameSite=Strict",
+    `SameSite=${policy.sameSite}`,
   ];
-  if (isSecure) attrs.push("Secure");
+  if (policy.secure) attrs.push("Secure");
+  if (policy.partitioned) attrs.push("Partitioned");
   return attrs.join("; ");
+}
+
+interface ParsedSessionPayload {
+  v: number;
+  jti: string;
+  iat: number;
+  exp: number;
 }
 
 /**
  * Build a fail-closed admin authenticator from ADMIN_PASSWORD only.
  * ADMIN_PASSWORD (12+ chars, non-default) is the sole administrator credential:
  * it is hashed with scrypt in memory on startup and deleted from process.env.
+ * Session cookies carry HMAC-SHA256 signed tokens with server-side expiration and revocation.
  * If ADMIN_PASSWORD is missing, short, or weak/default, authentication fails closed.
  */
-export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): AdminAuthenticator {
+export function createAdminAuthenticator(
+  env: NodeJS.ProcessEnv = process.env,
+  options: AdminAuthenticatorOptions = {},
+): AdminAuthenticator {
+  const effectiveTtlMs =
+    typeof options.sessionTtlMs === "number" && Number.isFinite(options.sessionTtlMs) && options.sessionTtlMs > 0
+      ? Math.floor(options.sessionTtlMs)
+      : SESSION_TTL_MS;
+  const getNow = typeof options.now === "function" ? options.now : () => Date.now();
+
   const rateLimiter = new AuthRateLimiter();
   const sessions = new Map<string, AdminSessionRecord>();
+  const revokedSessions = new Map<string, number>();
   const configuredPlaintext = env.ADMIN_PASSWORD?.trim();
+  const configuredSessionSecret = env.SESSION_SECRET?.trim();
 
   let passwordHash: string | null = null;
+  let signingKey: Buffer | null = null;
   let reason: string | undefined;
 
   if (!configuredPlaintext) {
@@ -237,13 +316,28 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
     reason = `ADMIN_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters and must not be a default/common password.`;
   } else {
     passwordHash = hashPassword(configuredPlaintext);
+    // Derive a dedicated 256-bit HMAC signing key via HKDF-SHA256 (domain-separated from password hashing).
+    // Uses optional SESSION_SECRET if provided, otherwise deterministically derives from ADMIN_PASSWORD
+    // so multi-instance deployments verify consistently without ever exposing secrets in cookies.
+    const keyMaterial = configuredSessionSecret && configuredSessionSecret.length >= 16
+      ? configuredSessionSecret
+      : configuredPlaintext;
+    signingKey = Buffer.from(
+      crypto.hkdfSync(
+        "sha256",
+        Buffer.from(keyMaterial, "utf8"),
+        Buffer.from("omniverse-session-salt-v1", "utf8"),
+        Buffer.from("omniverse-admin-session-v1", "utf8"),
+        32,
+      ),
+    );
     // Remove plaintext password from runtime env after hashing into memory
     if (env === process.env) {
       delete process.env.ADMIN_PASSWORD;
     }
   }
 
-  const pruneSessions = (now = Date.now()) => {
+  const pruneSessions = (now = getNow()) => {
     for (const [id, rec] of sessions.entries()) {
       if (now >= rec.expiresAt) {
         sessions.delete(id);
@@ -256,7 +350,20 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
     }
   };
 
-  if (!passwordHash) {
+  const pruneRevoked = (now = getNow()) => {
+    for (const [jti, exp] of revokedSessions.entries()) {
+      if (now >= exp) {
+        revokedSessions.delete(jti);
+      }
+    }
+    while (revokedSessions.size >= MAX_REVOKED_SESSIONS) {
+      const oldest = revokedSessions.keys().next().value;
+      if (oldest === undefined) break;
+      revokedSessions.delete(oldest);
+    }
+  };
+
+  if (!passwordHash || !signingKey) {
     return {
       enabled: false,
       reason,
@@ -273,11 +380,69 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
     };
   }
 
+  const activeSigningKey = signingKey;
+  const activePasswordHash = passwordHash;
+
+  const signSessionToken = (jti: string, iat: number, exp: number): string => {
+    const payload: ParsedSessionPayload = { v: SESSION_TOKEN_VERSION, jti, iat, exp };
+    const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const sigB64 = crypto.createHmac("sha256", activeSigningKey).update(payloadB64).digest("base64url");
+    return `${payloadB64}.${sigB64}`;
+  };
+
+  const parseAndVerifyToken = (token: string | undefined): ParsedSessionPayload | null => {
+    if (!token || typeof token !== "string" || token.length < 24 || token.length > 512) {
+      return null;
+    }
+    const dotIdx = token.indexOf(".");
+    if (dotIdx <= 0 || dotIdx !== token.lastIndexOf(".")) {
+      return null;
+    }
+    const payloadB64 = token.slice(0, dotIdx);
+    const sigB64 = token.slice(dotIdx + 1);
+    if (!/^[A-Za-z0-9_-]+$/.test(payloadB64) || !/^[A-Za-z0-9_-]+$/.test(sigB64)) {
+      return null;
+    }
+
+    const expectedSig = crypto.createHmac("sha256", activeSigningKey).update(payloadB64).digest();
+    const providedSig = Buffer.from(sigB64, "base64url");
+    if (expectedSig.length !== providedSig.length) {
+      return null;
+    }
+    if (!crypto.timingSafeEqual(expectedSig, providedSig)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Partial<ParsedSessionPayload>;
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        parsed.v !== SESSION_TOKEN_VERSION ||
+        typeof parsed.jti !== "string" ||
+        parsed.jti.length < 16 ||
+        parsed.jti.length > 64 ||
+        typeof parsed.iat !== "number" ||
+        !Number.isInteger(parsed.iat) ||
+        typeof parsed.exp !== "number" ||
+        !Number.isInteger(parsed.exp) ||
+        parsed.exp <= parsed.iat ||
+        parsed.exp - parsed.iat > effectiveTtlMs + 1000
+      ) {
+        return null;
+      }
+      return { v: parsed.v, jti: parsed.jti, iat: parsed.iat, exp: parsed.exp };
+    } catch {
+      return null;
+    }
+  };
+
   const verifyBearer = (authorizationHeader: string | undefined, clientKey = "unknown"): boolean => {
     if (!authorizationHeader || typeof authorizationHeader !== "string") {
       return false;
     }
-    if (rateLimiter.isBlocked(clientKey)) {
+    const now = getNow();
+    if (rateLimiter.isBlocked(clientKey, now)) {
       return false;
     }
 
@@ -285,43 +450,62 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
       ? authorizationHeader.slice("Bearer ".length)
       : authorizationHeader;
 
-    const valid = candidate.length > 0 && verifyPasswordHash(candidate, passwordHash);
+    const valid = candidate.length > 0 && verifyPasswordHash(candidate, activePasswordHash);
     if (valid) {
       rateLimiter.reset(clientKey);
     } else {
-      rateLimiter.recordFailure(clientKey);
+      rateLimiter.recordFailure(clientKey, now);
     }
     return valid;
   };
 
-  const verifySession = (sessionId: string | undefined): { valid: boolean; expiresAt?: number } => {
-    if (!sessionId || typeof sessionId !== "string" || sessionId.length < 16) {
+  const verifySession = (sessionToken: string | undefined): { valid: boolean; expiresAt?: number } => {
+    const parsed = parseAndVerifyToken(sessionToken);
+    if (!parsed) {
       return { valid: false };
     }
-    const rec = sessions.get(sessionId);
-    if (!rec) return { valid: false };
-    const now = Date.now();
-    if (now >= rec.expiresAt) {
-      sessions.delete(sessionId);
+    const now = getNow();
+    pruneRevoked(now);
+    if (revokedSessions.has(parsed.jti)) {
+      sessions.delete(parsed.jti);
       return { valid: false };
     }
-    rec.lastSeenAt = now;
-    return { valid: true, expiresAt: rec.expiresAt };
+    if (now >= parsed.exp || parsed.iat > now + 60_000) {
+      sessions.delete(parsed.jti);
+      return { valid: false };
+    }
+
+    const existing = sessions.get(parsed.jti);
+    if (existing) {
+      existing.lastSeenAt = now;
+    } else {
+      // Valid cryptographically signed session (e.g., from another replica sharing the same signing key)
+      pruneSessions(now);
+      sessions.set(parsed.jti, {
+        id: parsed.jti,
+        createdAt: parsed.iat,
+        expiresAt: parsed.exp,
+        lastSeenAt: now,
+        clientKey: "verified-token",
+      });
+    }
+    return { valid: true, expiresAt: parsed.exp };
   };
 
   return {
     enabled: true,
     verify: verifyBearer,
     loginWithPassword: (password: string, clientKey = "unknown"): AdminLoginResult => {
-      if (rateLimiter.isBlocked(clientKey)) {
+      const now = getNow();
+      if (rateLimiter.isBlocked(clientKey, now)) {
         return {
           ok: false,
           code: "RATE_LIMITED",
           error: "Too many failed authorization attempts. Please wait 15 minutes before trying again.",
         };
       }
-      if (!password || typeof password !== "string" || !verifyPasswordHash(password, passwordHash)) {
-        rateLimiter.recordFailure(clientKey);
+      if (!password || typeof password !== "string" || !verifyPasswordHash(password, activePasswordHash)) {
+        rateLimiter.recordFailure(clientKey, now);
         return {
           ok: false,
           code: "INVALID_PASSWORD",
@@ -329,23 +513,33 @@ export function createAdminAuthenticator(env: NodeJS.ProcessEnv = process.env): 
         };
       }
       rateLimiter.reset(clientKey);
-      const now = Date.now();
       pruneSessions(now);
-      const sessionId = crypto.randomBytes(32).toString("base64url");
-      const expiresAt = now + SESSION_TTL_MS;
-      sessions.set(sessionId, {
-        id: sessionId,
+      pruneRevoked(now);
+      const jti = crypto.randomBytes(16).toString("base64url");
+      const expiresAt = now + effectiveTtlMs;
+      const sessionToken = signSessionToken(jti, now, expiresAt);
+      sessions.set(jti, {
+        id: jti,
         createdAt: now,
         expiresAt,
         lastSeenAt: now,
         clientKey,
       });
-      return { ok: true, sessionId, expiresAt };
+      return { ok: true, sessionId: sessionToken, expiresAt };
     },
     verifySession,
-    revokeSession: (sessionId: string | undefined): boolean => {
-      if (!sessionId || typeof sessionId !== "string") return false;
-      return sessions.delete(sessionId);
+    revokeSession: (sessionToken: string | undefined): boolean => {
+      const parsed = parseAndVerifyToken(sessionToken);
+      if (!parsed) return false;
+      const now = getNow();
+      pruneRevoked(now);
+      if (revokedSessions.has(parsed.jti)) {
+        sessions.delete(parsed.jti);
+        return false;
+      }
+      const hadActive = sessions.delete(parsed.jti);
+      revokedSessions.set(parsed.jti, parsed.exp);
+      return hadActive || now < parsed.exp;
     },
     verifyRequest: (headers, clientKey = "unknown") => {
       const cookieSid = parseCookieValue(headers.cookie, SESSION_COOKIE_NAME);

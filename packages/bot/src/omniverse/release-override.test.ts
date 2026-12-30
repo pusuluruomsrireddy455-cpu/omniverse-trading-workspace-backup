@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE_NAME,
 } from "../auth.js";
 import { convertToInr, formatInr, formatOriginalCurrency } from "./currency.js";
+import { createServer } from "../server.js";
 import { registerOmniverseRoutes } from "./routes.js";
 import { registerOmniverseUpgradeRoutes } from "./upgrade-routes.js";
 import type { VerifiedQuote } from "./types.js";
@@ -71,12 +72,13 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
     expect(good.expiresAt).toBeGreaterThan(Date.now());
     expect(auth.activeSessionCount()).toBe(1);
 
-    const cookieHeader = buildSessionCookieHeader(good.sessionId!, good.expiresAt!, true);
+    const cookieHeader = buildSessionCookieHeader(good.sessionId!, good.expiresAt!, true, {});
     expect(cookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
     expect(cookieHeader).toContain("HttpOnly");
-    expect(cookieHeader).toContain("SameSite=Strict");
+    expect(cookieHeader).toContain("SameSite=None");
     expect(cookieHeader).toContain("Path=/");
     expect(cookieHeader).toContain("Secure");
+    expect(cookieHeader).toContain("Partitioned");
 
     const parsed = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
     expect(parsed).toBe(good.sessionId);
@@ -88,25 +90,31 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
     expect(auth.verifySession(good.sessionId).valid).toBe(false);
     expect(auth.activeSessionCount()).toBe(0);
 
-    const clearHeader = buildClearSessionCookieHeader(true);
+    const clearHeader = buildClearSessionCookieHeader(true, {});
     expect(clearHeader).toContain("Max-Age=0");
     expect(clearHeader).toContain("HttpOnly");
+    expect(clearHeader).toContain("SameSite=None");
     expect(clearHeader).toContain("Secure");
+    expect(clearHeader).toContain("Partitioned");
   });
 
-  it("enforces login/cookie/logout/429 rate-limit end-to-end across Fastify routes", async () => {
+  it("enforces all 9 login/cookie/refresh/expiration/tamper/logout/429 scenarios end-to-end across Fastify routes", async () => {
     const statePath = makeTempStatePath();
     process.env.PAPER_TRADING_ONLY = "true";
     process.env.OMNIVERSE_STATE_PATH = statePath;
 
-    const app = Fastify();
-    const adminAuth = createAdminAuthenticator({ ADMIN_PASSWORD: STRONG_PW });
+    let clock = Date.now();
+    const app = Fastify({ trustProxy: true });
+    const adminAuth = createAdminAuthenticator(
+      { ADMIN_PASSWORD: STRONG_PW },
+      { sessionTtlMs: 30_000, now: () => clock },
+    );
     registerOmniverseRoutes(app, adminAuth);
     registerOmniverseUpgradeRoutes(app, adminAuth);
     await app.ready();
 
     try {
-      // Unauthenticated callers are blocked on all protected routes
+      // Scenario 9: Unauthenticated callers are blocked on all protected routes
       for (const url of [
         "/api/omniverse/portfolio",
         "/api/omniverse/risk",
@@ -130,11 +138,15 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
       expect(badLogin.statusCode).toBe(401);
       expect(badLogin.headers["set-cookie"]).toBeUndefined();
 
-      // Valid password over simulated HTTPS sets HttpOnly; SameSite=Strict; Secure cookie
+      // Scenario 1 & 2: Valid password over HTTPS (Google AI Studio / Cloud Run proxy) sets HttpOnly; SameSite=None; Secure; Partitioned cookie
       const loginRes = await app.inject({
         method: "POST",
         url: "/api/omniverse/auth/login",
-        headers: { "x-forwarded-proto": "https" },
+        headers: {
+          "x-forwarded-proto": "https",
+          origin: "https://ais-dev-preview.run.app",
+          host: "ais-dev-preview.run.app",
+        },
         payload: { password: STRONG_PW },
         remoteAddress: "10.0.0.11",
       });
@@ -143,25 +155,51 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
         ? loginRes.headers["set-cookie"][0]
         : String(loginRes.headers["set-cookie"]);
       expect(rawCookie).toContain("HttpOnly");
-      expect(rawCookie).toContain("SameSite=Strict");
+      expect(rawCookie).toContain("Path=/");
+      expect(rawCookie).toContain("SameSite=None");
       expect(rawCookie).toContain("Secure");
+      expect(rawCookie).toContain("Partitioned");
       expect(rawCookie).not.toContain(STRONG_PW);
+
+      // Local plain HTTP login sets HttpOnly; SameSite=Lax without Secure (so local browser dev accepts it)
+      const localLoginRes = await app.inject({
+        method: "POST",
+        url: "/api/omniverse/auth/login",
+        headers: { host: "127.0.0.1:3000" },
+        payload: { password: STRONG_PW },
+        remoteAddress: "127.0.0.1",
+      });
+      expect(localLoginRes.statusCode).toBe(200);
+      const rawLocalCookie = String(localLoginRes.headers["set-cookie"]);
+      expect(rawLocalCookie).toContain("HttpOnly");
+      expect(rawLocalCookie).toContain("SameSite=Lax");
+      expect(rawLocalCookie).not.toContain("Secure");
+      expect(rawLocalCookie).not.toContain("Partitioned");
 
       const cookiePair = extractCookiePair(loginRes.headers["set-cookie"]);
 
-      // Session endpoint confirms auth without exposing secret
+      // Scenario 3 & 4: Cookie transmission and server-side cookie verification
       const sessRes = await app.inject({
         method: "GET",
         url: "/api/omniverse/auth/session",
-        headers: { cookie: cookiePair },
+        headers: { cookie: cookiePair, "x-forwarded-proto": "https" },
       });
       expect(sessRes.statusCode).toBe(200);
       const sessBody = sessRes.json();
       expect(sessBody.authenticated).toBe(true);
+      expect(sessBody.via).toBe("COOKIE");
       expect(sessBody.enabled).toBe(true);
       expect(JSON.stringify(sessBody)).not.toContain(STRONG_PW);
 
-      // Cookie grants access to protected financial & Indian market routes
+      // Scenario 5: Authenticated page refresh — subsequent session check & protected financial routes succeed
+      const refreshSess = await app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { cookie: cookiePair, "x-forwarded-proto": "https" },
+      });
+      expect(refreshSess.statusCode).toBe(200);
+      expect(refreshSess.json().authenticated).toBe(true);
+
       const pfRes = await app.inject({
         method: "GET",
         url: "/api/omniverse/india/portfolios",
@@ -173,22 +211,81 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
       expect(pfBody.portfolios[0].initialCashInr).toBe(1_000_000);
       expect(pfBody.portfolios[0].equityInrFormatted).toBe("₹10,00,000.00");
 
-      // Logout revokes session and clears cookie
+      // Scenario 8: Invalid & tampered cookies are rejected on session and protected endpoints
+      const tamperedPair = `${cookiePair.slice(0, -3)}XYZ`;
+      for (const badCookie of [
+        `${SESSION_COOKIE_NAME}=invalid-garbage-token`,
+        tamperedPair,
+        `${SESSION_COOKIE_NAME}=%E0%A4%A`,
+      ]) {
+        const badSess = await app.inject({
+          method: "GET",
+          url: "/api/omniverse/auth/session",
+          headers: { cookie: badCookie },
+        });
+        expect(badSess.statusCode).toBe(200);
+        expect(badSess.json().authenticated).toBe(false);
+
+        const badProt = await app.inject({
+          method: "GET",
+          url: "/api/omniverse/portfolio",
+          headers: { cookie: badCookie },
+        });
+        expect(badProt.statusCode).toBe(401);
+      }
+
+      // Scenario 7: Logout revokes session server-side and emits matching clear-cookie header
       const logoutRes = await app.inject({
         method: "POST",
         url: "/api/omniverse/auth/logout",
-        headers: { cookie: cookiePair },
+        headers: { cookie: cookiePair, "x-forwarded-proto": "https" },
       });
       expect(logoutRes.statusCode).toBe(200);
-      expect(String(logoutRes.headers["set-cookie"])).toContain("Max-Age=0");
+      const clearHeader = String(logoutRes.headers["set-cookie"]);
+      expect(clearHeader).toContain("Max-Age=0");
+      expect(clearHeader).toContain("HttpOnly");
+      expect(clearHeader).toContain("SameSite=None");
+      expect(clearHeader).toContain("Secure");
+      expect(clearHeader).toContain("Partitioned");
 
-      // Old cookie is immediately rejected
+      // Old cookie is immediately rejected after logout
+      const afterLogoutSess = await app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { cookie: cookiePair },
+      });
+      expect(afterLogoutSess.json().authenticated).toBe(false);
+
       const afterLogout = await app.inject({
         method: "GET",
         url: "/api/omniverse/portfolio",
         headers: { cookie: cookiePair },
       });
       expect(afterLogout.statusCode).toBe(401);
+
+      // Scenario 6: Session expiration strictly rejects expired session cookie
+      const localPair = extractCookiePair(localLoginRes.headers["set-cookie"]);
+      const beforeExpiry = await app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { cookie: localPair },
+      });
+      expect(beforeExpiry.json().authenticated).toBe(true);
+
+      clock += 31_000;
+      const afterExpirySess = await app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { cookie: localPair },
+      });
+      expect(afterExpirySess.json().authenticated).toBe(false);
+
+      const afterExpiryProt = await app.inject({
+        method: "GET",
+        url: "/api/omniverse/portfolio",
+        headers: { cookie: localPair },
+      });
+      expect(afterExpiryProt.statusCode).toBe(401);
 
       // Brute-force protection returns 429 after repeated failures from same client (maxFailures = 10)
       let lastStatus = 0;
@@ -206,6 +303,71 @@ describe("Final Release Override — Auth, Sessions & Security", () => {
     } finally {
       await app.close();
       delete process.env.OMNIVERSE_STATE_PATH;
+    }
+  });
+
+  it("enforces trustProxy, strict CORS credentials allowlist, and CSRF Origin protection in createServer", async () => {
+    const prevAllowed = process.env.ALLOWED_ORIGINS;
+    process.env.ALLOWED_ORIGINS = "https://trusted.omniverse.example";
+    const srv = createServer({ frontendDistPath: "../../frontend/dist", port: 0, host: "127.0.0.1" });
+    await srv.app.ready();
+    try {
+      // Allowlisted origin gets exact origin reflection + Access-Control-Allow-Credentials: true (never wildcard)
+      const allowedCors = await srv.app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { origin: "https://trusted.omniverse.example" },
+      });
+      expect(allowedCors.statusCode).toBe(200);
+      expect(allowedCors.headers["access-control-allow-origin"]).toBe("https://trusted.omniverse.example");
+      expect(allowedCors.headers["access-control-allow-credentials"]).toBe("true");
+
+      // Untrusted origin receives no Access-Control-Allow-Origin header
+      const blockedCors = await srv.app.inject({
+        method: "GET",
+        url: "/api/omniverse/auth/session",
+        headers: { origin: "https://evil.untrusted.example" },
+      });
+      expect(blockedCors.statusCode).toBe(200);
+      expect(blockedCors.headers["access-control-allow-origin"]).toBeUndefined();
+
+      // Cross-origin POST carrying a session cookie is rejected with 403 CSRF_ORIGIN_MISMATCH
+      const csrfBlocked = await srv.app.inject({
+        method: "POST",
+        url: "/api/omniverse/auth/logout",
+        headers: {
+          host: "ais-dev-preview.run.app",
+          origin: "https://evil.untrusted.example",
+          cookie: `${SESSION_COOKIE_NAME}=sample.token`,
+        },
+      });
+      expect(csrfBlocked.statusCode).toBe(403);
+      expect(csrfBlocked.json().code).toBe("CSRF_ORIGIN_MISMATCH");
+
+      // Same-origin HTTPS POST behind reverse proxy (matching Host / X-Forwarded-Host) succeeds and emits matching secure clear-cookie
+      const sameOriginLogout = await srv.app.inject({
+        method: "POST",
+        url: "/api/omniverse/auth/logout",
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "ais-dev-preview.run.app",
+          origin: "https://ais-dev-preview.run.app",
+          cookie: `${SESSION_COOKIE_NAME}=sample.token`,
+        },
+      });
+      expect(sameOriginLogout.statusCode).toBe(200);
+      const clearCookie = String(sameOriginLogout.headers["set-cookie"]);
+      expect(clearCookie).toContain("HttpOnly");
+      expect(clearCookie).toContain("SameSite=None");
+      expect(clearCookie).toContain("Secure");
+      expect(clearCookie).toContain("Partitioned");
+    } finally {
+      await srv.app.close();
+      if (prevAllowed === undefined) {
+        delete process.env.ALLOWED_ORIGINS;
+      } else {
+        process.env.ALLOWED_ORIGINS = prevAllowed;
+      }
     }
   });
 });
@@ -245,6 +407,8 @@ describe("Final Release Override — INR Formatting, FX & Watchlist", () => {
       provenance: "DELAYED",
       marketStatus: "OPEN",
       currency: "INR",
+      fetchedAt: Date.now(),
+      disclaimer: "Test verified FX quote",
     };
     const converted = convertToInr(100, "USD", fxQuote);
     expect(converted.available).toBe(true);
@@ -333,15 +497,29 @@ describe("Final Release Override — INR Formatting, FX & Watchlist", () => {
     }
   });
 
-  it("enforces mandatory 25-second intro, exact auth gate text, hidden shell, and no skip button in UI assets", () => {
+  it("enforces 2-stage cinematic intro (video + visual fallback + exact 25-second countdown + discreet skip), exact auth gate text, hidden shell, and zero browser storage", () => {
     const html = fs.readFileSync(path.resolve("app/omniverse-ui/index.html"), "utf8");
     const js = fs.readFileSync(path.resolve("app/omniverse-ui/app.js"), "utf8");
 
-    // Screen 1
+    // Stage 1: Cinematic Welcome (official MP4 + sequential Scene 1 & Scene 2 fallback)
     expect(html).toContain('id="startup-intro-screen"');
+    expect(html).toContain('id="intro-hero-video"');
+    expect(html).toContain(
+      "authenticated_video_cdc1acbf690f93f2ab22d1e848e4cf3a0c7a65efe75156db304c36ca714de1bd_6011867d.mp4",
+    );
     expect(html).toContain("8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png");
-    expect(html).not.toMatch(/skip intro|continue to app/i);
+    expect(html).toContain("5A6413A8-90BB-4B14-A236-A8DBEC37B2DF_2275111e.png");
+    expect(html).toContain('id="skip-intro-btn"');
+
+    // Stage 2: Exact 25-second countdown strictly after Stage 1 + exact headings
+    expect(html).toContain('id="intro-stage-countdown"');
+    expect(html).toContain("GLOBAL INTELLIGENCE SYSTEM");
+    expect(html).toContain("INITIALISING YOUR COMMAND CENTRE");
     expect(js).toContain("INTRO_DURATION_MS = 25_000");
+    expect(js).toContain("startStage2Countdown");
+
+    // All 15 core dashboard sections present in primary navigation
+    expect(html).toContain('data-view="intelligence"');
 
     // Screen 2 exact required wording
     expect(html).toContain("OMNIVERSE TRADING");

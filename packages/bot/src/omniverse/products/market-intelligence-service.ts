@@ -37,6 +37,14 @@ export class MarketIntelligenceProductService {
       displayName: inst.displayName,
       marketClass: inst.marketClass,
       venue: inst.venue,
+      exchange: inst.exchange ?? inst.venue,
+      instrumentType: inst.segment ?? (inst.marketClass === "CRYPTO" ? "CRYPTO" : inst.marketClass === "FOREX" ? "FOREX" : "EQUITY"),
+      sector: null,
+      currency: inst.quoteCurrency,
+      timezone: inst.marketClass === "NSE_BSE" ? "Asia/Kolkata" : "UTC",
+      isDirectlyTradable: inst.tradable !== false && inst.segment !== "INDEX",
+      lotSize: inst.lotSize ?? 1,
+      derivativesEnabled: false,
       baseCurrency: inst.baseCurrency,
       quoteCurrency: inst.quoteCurrency,
       minQty: inst.minQty,
@@ -68,6 +76,7 @@ export class MarketIntelligenceProductService {
     timeframe: Timeframe;
     limit: number;
     mode: "auto" | "live" | "simulated";
+    bypassCache?: boolean;
   }) {
     const normalizedSymbol = options.symbol.trim().toUpperCase();
     const series = await this.registry.data.getMarketSeries({
@@ -75,6 +84,7 @@ export class MarketIntelligenceProductService {
       timeframe: options.timeframe,
       limit: options.limit,
       mode: options.mode,
+      bypassCache: options.bypassCache,
     });
 
     const indicators = series.candles.length > 0 ? this.registry.quant.computeIndicators(series.candles) : null;
@@ -92,14 +102,19 @@ export class MarketIntelligenceProductService {
       provenance: series.provenance,
       isSimulated: series.provenance === "SIMULATED",
       isDelayed: series.provenance === "DELAYED",
+      isHistorical: series.provenance === "HISTORICAL",
       isCached: series.provenance === "CACHED",
       isLive: series.provenance === "LIVE",
       source: series.source,
+      dataAgeMs: series.dataAgeMs ?? null,
+      marketStatus: series.marketStatus ?? null,
       freshness: {
         fetchedAt: series.fetchedAt,
         fetchedAtIso: new Date(series.fetchedAt).toISOString(),
+        dataAgeMs: series.dataAgeMs ?? null,
+        marketStatus: series.marketStatus ?? null,
         firstCandleTimestamp: firstTimestamp,
-        lastCandleTimestamp: lastTimestamp,
+        lastCandleTimestamp: series.lastCandleTimestamp ?? lastTimestamp,
         stalenessMs: series.quality.stalenessMs,
         qualityScore: series.quality.qualityScore,
         issues: series.quality.issues,
@@ -183,6 +198,7 @@ export class MarketIntelligenceProductService {
     const dataSnap = this.registry.data.health();
     const m = dataSnap.metrics;
     const binanceStatus = String(m.binanceStatus ?? "UNKNOWN");
+    const binanceMirrorStatus = String(m.binanceMirrorStatus ?? "UNKNOWN");
     const yahooStatus = String(m.yahooStatus ?? "UNKNOWN");
 
     return {
@@ -194,6 +210,13 @@ export class MarketIntelligenceProductService {
           assetClasses: ["CRYPTO"],
           provenanceType: "LIVE",
           status: binanceStatus,
+          readOnly: true,
+        },
+        {
+          id: "binance-vision-mirror",
+          assetClasses: ["CRYPTO"],
+          provenanceType: "LIVE",
+          status: binanceMirrorStatus,
           readOnly: true,
         },
         {

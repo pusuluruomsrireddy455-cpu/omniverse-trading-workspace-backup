@@ -63,15 +63,21 @@ import {
   renderForexView,
 } from "./global-markets-views.js";
 import { bindDashboardHome, loadDashboardHomeData, renderDashboardHome } from "./dashboard-home.js";
+import {
+  bindIntelligenceViewEvents,
+  loadIntelligenceViewData,
+  renderIntelligenceView,
+} from "./intelligence-view.js";
 import { formatInr, formatUsdWithInr } from "./currency.js";
 
 const VIEW_LABELS = {
   overview: "Command Centre",
   india: "Indian Markets",
-  terminal: "Global Markets",
-  crypto: "Crypto Markets",
+  terminal: "International Markets",
+  crypto: "Cryptocurrency",
   forex: "Forex Terminal",
   commodities: "Commodities Terminal",
+  intelligence: "Market Intelligence",
   watchlist: "Market Watchlist",
   api_monitor: "API Provider Monitor",
   brokers: "Broker Connection Centre",
@@ -95,9 +101,9 @@ const VIEW_LABELS = {
 
 const ENGINE_TO_VIEW = {
   OMNI_DATA: "terminal",
-  OMNI_INTELLIGENCE: "terminal",
+  OMNI_INTELLIGENCE: "intelligence",
   OMNI_QUANT: "strategies",
-  OMNI_PREDICT: "strategies",
+  OMNI_PREDICT: "intelligence",
   OMNI_BACKTEST: "backtest",
   OMNI_GUARD: "risk",
   OMNI_EXECUTE: "paper",
@@ -168,6 +174,9 @@ const state = {
   settingsData: null,
   opsHealth: null,
   products: [],
+  indiaOverview: null,
+  orderSymbolSearch: "",
+  orderMarketFilter: "ALL",
 };
 
 function esc(v) {
@@ -198,15 +207,80 @@ function fmtPct(v, showPlus = false) {
   return `${prefix}${n.toFixed(2)}%`;
 }
 
+function fmtInr(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  const sign = n < 0 ? "-" : "";
+  return `${sign}₹${Math.abs(n).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtPriceForInstrument(v, inst) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  const isInr = inst && (inst.currency === "INR" || inst.marketClass === "NSE_BSE");
+  return isInr ? fmtInr(n) : fmtPrice(n);
+}
+
 function fmtTime(ts) {
   if (!ts) return "—";
   return new Date(ts).toISOString().replace("T", " ").slice(0, 19);
 }
 
+function fmtIst(ts) {
+  if (!ts) return "—";
+  try {
+    return `${new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(new Date(ts))} IST`;
+  } catch {
+    return `${fmtTime(ts)} UTC`;
+  }
+}
+
+function fmtAgeShort(ts) {
+  if (!ts || !Number.isFinite(ts)) return "";
+  const diff = Math.max(0, Date.now() - ts);
+  const s = Math.floor(diff / 1000);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
 function provenanceClass(prov) {
   if (prov === "LIVE") return "emerald";
-  if (prov === "DELAYED" || prov === "CACHED" || prov === "SIMULATED") return "amber";
+  if (prov === "DELAYED" || prov === "HISTORICAL" || prov === "CACHED" || prov === "SIMULATED") return "amber";
   return "crimson";
+}
+
+function sessionStatusClass(status) {
+  if (status === "MARKET OPEN" || status === "SPECIAL SESSION" || status === "OPEN") return "emerald";
+  if (status === "PRE-OPEN" || status === "PRE_OPEN" || status === "POST_CLOSE") return "amber";
+  return "crimson";
+}
+
+function estimateIndiaChargesClient(exchange, side, qty, price) {
+  const notional = Math.max(0, qty * price);
+  const stt = notional * 0.001;
+  const exchRate = exchange === "BSE" ? 0.0000375 : 0.0000297;
+  const exchTxn = notional * exchRate;
+  const sebi = notional * 0.000001;
+  const stamp = side === "BUY" ? notional * 0.00015 : 0;
+  const gst = (exchTxn + sebi) * 0.18;
+  const total = stt + exchTxn + sebi + stamp + gst;
+  return { stt, exchTxn, sebi, stamp, gst, total, notional };
 }
 
 function engineStatusClass(status) {
@@ -574,7 +648,8 @@ async function loadCoreData() {
   updateGlobalChrome();
 }
 
-async function loadViewData(view) {
+async function loadViewData(view, options = {}) {
+  const refreshParam = options.bypassCache ? "&refresh=true" : "";
   await loadCoreData();
   if (view === "overview") {
     await Promise.all([loadCommandCentreData(state, api), loadDashboardHomeData(state, api)]);
@@ -623,6 +698,11 @@ async function loadViewData(view) {
     updateGlobalChrome();
     return;
   }
+  if (view === "intelligence") {
+    await loadIntelligenceViewData(state, api);
+    updateGlobalChrome();
+    return;
+  }
   if (view === "crypto") {
     state.marketFilter = "CRYPTO";
     const cryptoInst = state.instruments.find((i) => i.marketClass === "CRYPTO");
@@ -635,7 +715,7 @@ async function loadViewData(view) {
       api(
         `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
           state.timeframe,
-        )}&mode=${encodeURIComponent(state.dataMode)}&limit=120`,
+        )}&mode=${encodeURIComponent(state.dataMode)}&limit=120${refreshParam}`,
       ),
       api(
         `/api/omniverse/intelligence?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
@@ -668,7 +748,7 @@ async function loadViewData(view) {
       api(
         `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
           state.timeframe,
-        )}&mode=${encodeURIComponent(state.dataMode)}&limit=140`,
+        )}&mode=${encodeURIComponent(state.dataMode)}&limit=140${refreshParam}`,
       ),
       api(
         `/api/omniverse/signals?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
@@ -689,12 +769,18 @@ async function loadViewData(view) {
       state.forecast = null;
     }
   } else if (view === "paper") {
-    const md = await api(
-      `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
-        state.timeframe,
-      )}&mode=${encodeURIComponent(state.dataMode)}&limit=40`,
-    );
+    const [md, indiaOv] = await Promise.all([
+      api(
+        `/api/omniverse/market-data?symbol=${encodeURIComponent(state.symbol)}&timeframe=${encodeURIComponent(
+          state.timeframe,
+        )}&mode=${encodeURIComponent(state.dataMode)}&limit=40${refreshParam}`,
+      ),
+      api(
+        `/api/omniverse/india/overview?mode=${encodeURIComponent(state.dataMode)}${refreshParam}`,
+      ).catch(() => null),
+    ]);
     state.marketData = md;
+    state.indiaOverview = indiaOv;
   } else if (view === "settings") {
     state.settingsData = await api("/api/omniverse/settings");
   } else {
@@ -1243,13 +1329,13 @@ function renderTerminalView() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">${esc(state.symbol)} — ${fmtPrice(lastClose)}
+        <h1 class="page-title">${esc(state.symbol)} — ${fmtPriceForInstrument(lastClose, state.instruments.find((i) => i.symbol === state.symbol))}
           <span class="mono ${chgPct >= 0 ? "emerald" : "crimson"}" style="font-size:14px;margin-left:8px;">${chgPct != null ? fmtPct(chgPct, true) : ""}</span>
         </h1>
         <p class="page-desc">
-          ${esc(md?.source || "—")} · Updated ${fmtTime(md?.fetchedAt)} UTC ·
-          <span class="status-text ${provenanceClass(md?.provenance)}">${esc(md?.provenance || "UNAVAILABLE")}</span>
-          ${q?.stalenessMs != null ? ` · Age ${Math.round(q.stalenessMs / 1000)}s` : ""}
+          ${esc(md?.source || "—")} · ${esc(md?.lastUpdatedIst || (md?.fetchedAt ? `${fmtIst(md.fetchedAt)}` : "—"))} ·
+          <span class="status-text ${provenanceClass(md?.provenance)}">${esc(md?.provenance || "UNAVAILABLE")}</span>${md?.fromCache && md?.provenance !== "CACHED" ? ` <span class="muted">(cached)</span>` : ""}
+          ${md?.dataAgeLabel ? ` · ${esc(md.dataAgeLabel)}` : q?.stalenessMs != null ? ` · Age ${Math.round(q.stalenessMs / 1000)}s` : ""}
         </p>
       </div>
       <div class="controls-bar" style="margin:0;">
@@ -1268,7 +1354,7 @@ function renderTerminalView() {
     ${
       md?.provenance === "UNAVAILABLE"
         ? `<div class="notice-box warning">Upstream public feed unavailable. Switch explicitly to <strong>Simulated (Offline)</strong> for deterministic testing. <button class="btn btn-outline btn-sm" id="switch-to-sim-btn" type="button" style="margin-left:6px;">Use Simulated</button></div>`
-        : md?.provenance === "SIMULATED" || md?.provenance === "DELAYED" || md?.provenance === "CACHED"
+        : md?.provenance === "SIMULATED" || md?.provenance === "DELAYED" || md?.provenance === "HISTORICAL" || md?.provenance === "CACHED"
         ? `<div class="notice-box warning">${esc(md.disclaimer)}</div>`
         : ""
     }
@@ -1653,14 +1739,72 @@ function renderBacktestView() {
 function renderPaperView() {
   const p = state.portfolio;
   const md = state.marketData;
+  const india = state.indiaOverview;
+  const nseSess = india?.sessions?.NSE;
   const latestClose = md?.stats?.lastClose || "";
   const prov = md?.provenance || "UNAVAILABLE";
   const provTs = md?.lastCandleTimestamp || md?.candles?.[md.candles.length - 1]?.timestamp || null;
   const mktStatus = md?.marketStatus && md.marketStatus !== "UNKNOWN" ? ` · ${md.marketStatus}` : "";
   const activeInst = state.instruments.find((i) => i.symbol === state.symbol);
+  const isIndex = Boolean(activeInst && (activeInst.tradable === false || activeInst.segment === "INDEX"));
+  const isIndiaInst = Boolean(activeInst && (activeInst.marketClass === "NSE_BSE" || activeInst.quoteCurrency === "INR"));
   const minQty = activeInst?.minQty ?? 0.0001;
+  const tickSize = activeInst?.tickSize ?? 0.01;
   const freeCash = p?.availableCashUsd ?? p?.cashUsd;
   const reservedCash = p?.reservedCashUsd ?? 0;
+  const searchLower = (state.orderSymbolSearch || "").trim().toLowerCase();
+  const filteredInstruments = state.instruments.filter((i) => {
+    if (state.orderMarketFilter !== "ALL" && i.marketClass !== state.orderMarketFilter) return false;
+    if (!searchLower) return true;
+    return (
+      i.symbol.toLowerCase().includes(searchLower) ||
+      (i.displayName || "").toLowerCase().includes(searchLower) ||
+      (i.venue || "").toLowerCase().includes(searchLower) ||
+      (i.sector || "").toLowerCase().includes(searchLower)
+    );
+  });
+  const selectList =
+    activeInst && !filteredInstruments.some((i) => i.symbol === activeInst.symbol)
+      ? [activeInst, ...filteredInstruments]
+      : filteredInstruments;
+
+  const indiaBenchHtml =
+    india?.benchmarks?.length
+      ? `<div class="india-bench-grid">
+          ${india.benchmarks
+            .map(
+              (b) => `<div class="india-bench-card" data-paper-pick-symbol="${esc(b.symbol)}" role="button" tabindex="0">
+                <div class="india-bench-head">
+                  <span class="mono" style="font-weight:600;color:var(--text-primary);">${esc(b.symbol)} <span class="muted">(${esc(b.exchange)})</span></span>
+                  <span class="india-index-badge">INDEX · NOT TRADABLE</span>
+                </div>
+                <div class="india-bench-val">
+                  ${b.price != null ? fmtInr(b.price) : "UNAVAILABLE"}
+                  ${b.changePct != null ? `<span class="${b.changePct >= 0 ? "emerald" : "crimson"}" style="font-size:11px;margin-left:6px;">${fmtPct(b.changePct, true)}</span>` : ""}
+                </div>
+                <div class="india-bench-meta">
+                  <span class="status-text ${provenanceClass(b.provenance)}">${esc(b.provenance)}${b.fromCache && b.provenance !== "CACHED" ? " (cached)" : ""}</span>
+                  <span>${esc(b.dataAgeLabel || b.lastUpdatedIst || "—")}</span>
+                </div>
+              </div>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const nseStatus = nseSess?.session || nseSess?.status || "CLOSED";
+  const indiaBarHtml = nseSess
+    ? `<div class="india-session-bar">
+        <div class="india-session-left">
+          <span class="india-session-tag status-text ${sessionStatusClass(nseStatus)}">NSE/BSE · ${esc(nseStatus)}</span>
+          <span class="mono muted">${esc(nseSess.dateIst)} ${esc(nseSess.timeIst)} IST</span>
+          <span class="muted">${esc(nseSess.regularHours || nseSess.regularHoursIst || "09:15–15:30 IST")}</span>
+        </div>
+        <div class="muted" style="font-size:10.5px;">
+          ${nseSess.isHoliday ? `Holiday: <strong class="amber">${esc(nseSess.holidayName || "Exchange Holiday")}</strong> · ` : ""}Equity Cash Only (No F&amp;O)
+        </div>
+      </div>`
+    : "";
 
   return `
     <div class="page-head">
@@ -1673,6 +1817,9 @@ function renderPaperView() {
         <button class="btn btn-outline btn-sm" id="reset-paper-btn" type="button">Reset Paper Account</button>
       </div>
     </div>
+
+    ${indiaBarHtml}
+    ${indiaBenchHtml}
 
     <div class="kpi-grid">
       <div class="kpi-box"><div class="kpi-label">Free Paper Cash</div><div class="kpi-value">${fmtUsd(freeCash)}</div><div class="kpi-sub">Reserved ${fmtUsd(reservedCash)}</div></div>
@@ -1689,27 +1836,47 @@ function renderPaperView() {
             ? `<div class="notice-box warning">Admin Sign In required to submit paper orders. ${state.adminEnabled ? "" : esc(state.adminReason || "Admin authentication is disabled on the server.")}</div>`
             : ""
         }
-        <div class="order-preview" style="margin-bottom:10px;align-items:center;">
+        <div class="order-preview" style="margin-bottom:10px;align-items:center;flex-wrap:wrap;gap:6px;">
           <div>
             <span class="mono" style="font-weight:600;">${esc(state.symbol)}</span>
-            <strong class="mono ${provenanceClass(prov)}" style="margin-left:8px;" id="paper-live-price" data-price="${latestClose ? Number(latestClose) : ""}">${latestClose ? fmtPrice(latestClose) : "UNAVAILABLE"}</strong>
-            <span class="status-text ${provenanceClass(prov)}" style="margin-left:6px;font-size:10px;">${esc(prov)}${esc(mktStatus)}</span>
+            ${isIndex ? `<span class="india-index-badge" style="margin-left:6px;">INDEX · NOT TRADABLE</span>` : ""}
+            <strong class="mono ${provenanceClass(prov)}" style="margin-left:8px;" id="paper-live-price" data-price="${latestClose ? Number(latestClose) : ""}" data-currency="${isIndiaInst ? "INR" : "USD"}" data-exchange="${esc(activeInst?.exchange || "")}" data-is-index="${isIndex ? "1" : "0"}">${latestClose ? fmtPriceForInstrument(latestClose, activeInst) : "UNAVAILABLE"}</strong>
+            <span class="status-text ${provenanceClass(prov)}" style="margin-left:6px;font-size:10px;">${esc(prov)}${md?.fromCache && prov !== "CACHED" ? " (cached)" : ""}${esc(mktStatus)}</span>
           </div>
           <div class="muted" style="font-size:10px;text-align:right;">
             <div>${esc(md?.source || "No provider")}</div>
-            <div>Candle ${provTs ? `${fmtTime(provTs)} UTC` : "—"}</div>
+            <div>${md?.lastUpdatedIst ? esc(md.lastUpdatedIst) : provTs ? `${fmtIst(provTs)}` : "—"}${md?.dataAgeLabel ? ` · ${esc(md.dataAgeLabel)}` : ""}</div>
           </div>
         </div>
         ${
-          prov === "UNAVAILABLE"
+          isIndex
+            ? `<div class="notice-box warning" style="margin-bottom:10px;"><strong>${esc(state.symbol)}</strong> is a read-only benchmark/sector index and is <strong>not directly tradable</strong> in cash equity mode (no F&amp;O/derivatives enabled). Select an equity like RELIANCE.NS or TCS.NS to simulate a paper order.</div>`
+            : prov === "UNAVAILABLE"
             ? `<div class="notice-box warning" style="margin-bottom:10px;">Verified market price is unavailable. MARKET orders will be rejected by the server until upstream recovers or you switch feed mode to <strong>SIM</strong>.</div>`
+            : prov === "DELAYED" || prov === "HISTORICAL" || prov === "CACHED"
+            ? `<div class="notice-box warning" style="margin-bottom:10px;"><strong>${esc(prov)} DATA:</strong> Quote is not a real-time exchange L1 tick. Simulated paper fills using this feed will be tagged <strong>${esc(prov)}</strong>.</div>`
             : ""
         }
         <form id="paper-order-form" class="stack-form">
+          <div class="order-filter-row">
+            <input type="text" id="order-symbol-search" value="${esc(state.orderSymbolSearch)}" placeholder="Search symbol (e.g. RELIANCE, TCS, NIFTY, BTC)..." aria-label="Search instruments" />
+            <select id="order-market-filter" aria-label="Filter by market class">
+              <option value="ALL" ${state.orderMarketFilter === "ALL" ? "selected" : ""}>All Markets</option>
+              <option value="NSE_BSE" ${state.orderMarketFilter === "NSE_BSE" ? "selected" : ""}>NSE / BSE (India)</option>
+              <option value="CRYPTO" ${state.orderMarketFilter === "CRYPTO" ? "selected" : ""}>Crypto</option>
+              <option value="INTL_EQUITIES" ${state.orderMarketFilter === "INTL_EQUITIES" ? "selected" : ""}>Intl Equities</option>
+              <option value="FOREX" ${state.orderMarketFilter === "FOREX" ? "selected" : ""}>Forex</option>
+            </select>
+          </div>
           <div class="form-grid">
-            <label class="field"><span>Instrument</span>
+            <label class="field"><span>Instrument (${selectList.length} shown)</span>
               <select name="symbol" id="order-symbol-select">
-                ${state.instruments.map((i) => `<option value="${esc(i.symbol)}" ${i.symbol === state.symbol ? "selected" : ""}>${esc(i.symbol)} — ${esc(i.venue)}</option>`).join("")}
+                ${selectList
+                  .map((i) => {
+                    const idxTag = i.tradable === false || i.segment === "INDEX" ? " [INDEX · NOT TRADABLE]" : "";
+                    return `<option value="${esc(i.symbol)}" ${i.symbol === state.symbol ? "selected" : ""}>${esc(i.symbol)} — ${esc(i.displayName || i.venue)}${idxTag}</option>`;
+                  })
+                  .join("")}
               </select>
             </label>
             <label class="field"><span>Side</span>
@@ -1721,8 +1888,8 @@ function renderPaperView() {
             <label class="field"><span>Quantity (min ${esc(minQty)})</span>
               <input id="order-qty-input" type="number" name="quantity" step="any" min="${esc(minQty)}" required placeholder="${esc(Math.max(minQty, activeInst?.marketClass === "CRYPTO" ? 0.05 : minQty))}" />
             </label>
-            <label class="field"><span id="order-price-label">Limit Price (USD, LIMIT only)</span>
-              <input id="order-price-input" type="number" name="price" step="any" min="0.0001" value="${latestClose ? Number(latestClose).toFixed(latestClose < 10 ? 4 : 2) : ""}" placeholder="Required for LIMIT orders" disabled />
+            <label class="field"><span id="order-price-label">Limit Price (${isIndiaInst ? `INR, tick ₹${tickSize}` : `USD, tick ${tickSize}`})</span>
+              <input id="order-price-input" type="number" name="price" step="${esc(tickSize)}" min="${esc(tickSize)}" value="${latestClose ? Number(latestClose).toFixed(latestClose < 10 ? 4 : 2) : ""}" placeholder="Required for LIMIT orders" disabled />
             </label>
             <label class="field"><span>Strategy Tag</span>
               <select name="strategyId">
@@ -1734,10 +1901,15 @@ function renderPaperView() {
           <div class="order-preview" style="flex-direction:column;align-items:stretch;gap:4px;">
             <div style="display:flex;justify-content:space-between;"><span class="muted">Est. Notional</span><strong class="mono" id="order-est-value">—</strong></div>
             <div style="display:flex;justify-content:space-between;font-size:11px;"><span class="muted">Est. Fee (6 bps) / Slip (3 bps mkt)</span><span class="mono muted" id="order-est-costs">—</span></div>
+            ${
+              isIndiaInst && !isIndex
+                ? `<div style="display:flex;justify-content:space-between;font-size:10.5px;"><span class="muted">Est. NSE/BSE CNC Charges (Indicative)</span><span class="mono amber" id="order-india-charges">—</span></div>`
+                : ""
+            }
             <div style="display:flex;justify-content:space-between;border-top:1px solid var(--border);padding-top:4px;"><span class="muted" id="order-est-total-label">Est. Total Debit</span><strong class="mono emerald" id="order-est-total">—</strong></div>
           </div>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-            <button class="btn btn-primary" id="paper-submit-btn" type="submit">Submit Paper Order</button>
+            <button class="btn btn-primary" id="paper-submit-btn" type="submit" ${isIndex ? "disabled" : ""}>${isIndex ? "Index Not Tradable" : "Submit Paper Order"}</button>
             <span class="muted" style="font-size:11px;">Virtual money only · Server-verified price · No live broker execution.</span>
           </div>
         </form>
@@ -1749,20 +1921,22 @@ function renderPaperView() {
           p?.positions?.length
             ? `<div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>Symbol</th><th class="right">Qty</th><th class="right">Entry</th><th class="right">Last</th><th class="right">Value</th><th class="right">Unrealized</th><th>Feed</th></tr></thead>
+                  <thead><tr><th>Symbol</th><th class="right">Qty</th><th class="right">Entry</th><th class="right">Last</th><th class="right">Value</th><th class="right">Unrealized</th><th>Feed / Age</th></tr></thead>
                   <tbody>
                     ${p.positions
-                      .map(
-                        (pos) => `<tr>
+                      .map((pos) => {
+                        const posIsInr = pos.currency === "INR" || pos.marketClass === "NSE_BSE";
+                        const ageLbl = fmtAgeShort(pos.priceTimestamp || pos.updatedAt);
+                        return `<tr>
                           <td class="mono emerald">${esc(pos.symbol)}</td>
                           <td class="num-right">${pos.quantity}</td>
-                          <td class="num-right">${fmtPrice(pos.avgEntryPrice)}</td>
-                          <td class="num-right">${fmtPrice(pos.lastPrice)}</td>
+                          <td class="num-right">${posIsInr ? fmtInr(pos.avgEntryPrice) : fmtPrice(pos.avgEntryPrice)}</td>
+                          <td class="num-right">${posIsInr ? fmtInr(pos.lastPrice) : fmtPrice(pos.lastPrice)}</td>
                           <td class="num-right">${fmtUsd(pos.marketValueUsd)}</td>
                           <td class="num-right ${pos.unrealizedPnlUsd >= 0 ? "emerald" : "crimson"}">${fmtUsd(pos.unrealizedPnlUsd)} (${fmtPct(pos.unrealizedPnlPct, true)})</td>
-                          <td class="status-text ${provenanceClass(pos.priceProvenance || "SIMULATED")}" style="font-size:10px;">${esc(pos.priceProvenance || "—")}</td>
-                        </tr>`,
-                      )
+                          <td class="status-text ${provenanceClass(pos.priceProvenance || "SIMULATED")}" style="font-size:10px;">${esc(pos.priceProvenance || "—")}${ageLbl ? `<div class="muted">${esc(ageLbl)}</div>` : ""}</td>
+                        </tr>`;
+                      })
                       .join("")}
                   </tbody>
                 </table>
@@ -2244,6 +2418,7 @@ function renderCurrentView() {
   else if (state.view === "terminal" || state.view === "crypto") root.innerHTML = renderTerminalView();
   else if (state.view === "forex") root.innerHTML = renderForexView(state);
   else if (state.view === "commodities") root.innerHTML = renderCommoditiesView(state);
+  else if (state.view === "intelligence") root.innerHTML = renderIntelligenceView(state);
   else if (state.view === "api_monitor") root.innerHTML = renderApiProviderMonitorView(state);
   else if (state.view === "watchlist") root.innerHTML = renderWatchlistView(state);
   else if (state.view === "brokers") root.innerHTML = renderBrokersView(state);
@@ -2265,6 +2440,17 @@ function renderCurrentView() {
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
   bindUpgradeViewEvents({ api, state, navigate, renderCurrentView, toast });
+  if (state.view === "intelligence") {
+    bindIntelligenceViewEvents({
+      state,
+      api,
+      toast,
+      reload: async () => {
+        await loadViewData("intelligence");
+        renderCurrentView();
+      },
+    });
+  }
   if (state.view === "forex" || state.view === "commodities" || state.view === "api_monitor") {
     bindGlobalMarketsEvents({
       state,
@@ -2353,7 +2539,7 @@ function closeMobileNav() {
   // Single-row topbar layout uses horizontal scrollable nav on mobile (no drawer)
 }
 
-async function navigate(view) {
+async function navigate(view, options = {}) {
   if (!VIEW_LABELS[view]) return;
   stopOverviewAutoRefresh();
   state.view = view;
@@ -2362,7 +2548,7 @@ async function navigate(view) {
   const root = document.getElementById("view-root");
   root.innerHTML = skeletonHtml();
   try {
-    await loadViewData(view);
+    await loadViewData(view, options);
     renderCurrentView();
     if (view === "overview") startOverviewAutoRefresh();
   } catch (err) {
@@ -2407,8 +2593,12 @@ function updateOrderEstimate() {
     limitInput.required = type === "LIMIT";
   }
   const refPrice = type === "LIMIT" ? Number(limitInput?.value) : Number(liveEl?.dataset?.price);
+  const isInr = liveEl?.dataset?.currency === "INR";
+  const exch = liveEl?.dataset?.exchange === "BSE" ? "BSE" : "NSE";
+  const indiaChargesEl = document.getElementById("order-india-charges");
   if (estTotalLbl) estTotalLbl.textContent = side === "BUY" ? "Est. Total Debit" : "Est. Net Proceeds";
 
+  const fmtMoney = isInr ? fmtInr : fmtUsd;
   if (Number.isFinite(qty) && qty > 0 && Number.isFinite(refPrice) && refPrice > 0) {
     const slipRate = type === "MARKET" ? 0.0003 : 0;
     const fillPx = side === "BUY" ? refPrice * (1 + slipRate) : refPrice * (1 - slipRate);
@@ -2416,12 +2606,17 @@ function updateOrderEstimate() {
     const fee = notional * 0.0006;
     const slip = Math.abs(fillPx - refPrice) * qty;
     const total = side === "BUY" ? notional + fee : Math.max(0, notional - fee);
-    estValEl.textContent = fmtUsd(notional);
-    if (estCostsEl) estCostsEl.textContent = `${fmtUsd(fee)} / ${fmtUsd(slip)}`;
-    if (estTotalEl) estTotalEl.textContent = fmtUsd(total);
+    estValEl.textContent = fmtMoney(notional);
+    if (estCostsEl) estCostsEl.textContent = `${fmtMoney(fee)} / ${fmtMoney(slip)}`;
+    if (indiaChargesEl && isInr) {
+      const ch = estimateIndiaChargesClient(exch, side, qty, fillPx);
+      indiaChargesEl.textContent = `~${fmtInr(ch.total)} (STT ${fmtInr(ch.stt)} + Stamp ${fmtInr(ch.stamp)} + Exch/GST)`;
+    }
+    if (estTotalEl) estTotalEl.textContent = fmtMoney(total);
   } else {
     estValEl.textContent = "—";
     if (estCostsEl) estCostsEl.textContent = "—";
+    if (indiaChargesEl) indiaChargesEl.textContent = "—";
     if (estTotalEl) estTotalEl.textContent = "—";
   }
 }
@@ -2531,7 +2726,7 @@ function bindViewEvents() {
     state.showLevels = !state.showLevels;
     renderCurrentView();
   });
-  document.getElementById("refresh-md")?.addEventListener("click", () => navigate("terminal"));
+  document.getElementById("refresh-md")?.addEventListener("click", () => navigate("terminal", { bypassCache: true }));
   document.getElementById("switch-to-sim-btn")?.addEventListener("click", () => {
     state.dataMode = "simulated";
     document.getElementById("global-data-mode").value = "simulated";
@@ -2632,7 +2827,26 @@ function bindViewEvents() {
     }
   });
 
-  document.getElementById("paper-refresh-btn")?.addEventListener("click", () => navigate("paper"));
+  document.getElementById("paper-refresh-btn")?.addEventListener("click", () => navigate("paper", { bypassCache: true }));
+  document.querySelectorAll("[data-paper-pick-symbol]").forEach((el) =>
+    el.addEventListener("click", () => {
+      state.symbol = el.dataset.paperPickSymbol;
+      navigate("paper");
+    }),
+  );
+  document.getElementById("order-symbol-search")?.addEventListener("input", (e) => {
+    state.orderSymbolSearch = e.target.value;
+    renderCurrentView();
+    const input = document.getElementById("order-symbol-search");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
+  document.getElementById("order-market-filter")?.addEventListener("change", (e) => {
+    state.orderMarketFilter = e.target.value;
+    renderCurrentView();
+  });
   document.getElementById("order-symbol-select")?.addEventListener("change", (e) => {
     state.symbol = e.target.value;
     navigate("paper");
@@ -2911,14 +3125,56 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// MANDATORY 3-SCREEN STARTUP SEQUENCE (NO BYPASS, NO SKIP BUTTON)
-//   Screen 1: Official brand introduction — exact 25-second countdown
-//   Screen 2: Administrator authorization — server-verified HttpOnly session
-//   Screen 3: Main OMNIVERSE TRADING terminal (hidden until authorized)
+// 2-STAGE CINEMATIC WEBSITE OPENING -> AUTH GATE -> COMMAND CENTRE
+//   Stage 1 (Cinematic Welcome): Plays official MP4 intro video full-screen
+//            (graceful Scene 1 -> Scene 2 visual fallback if video unavailable
+//             or prefers-reduced-motion is active).
+//   Stage 2 (Exact 25-Second Countdown): Starts ONLY AFTER Stage 1 finishes
+//            (never simultaneously), using performance.now() elapsed-time
+//            tracking (25, 24, 23 ... 1, 0) with emerald SVG ring & progress bar.
+//   Controls: Discreet Skip Intro transitions directly to Dashboard (if already
+//            authenticated via HttpOnly cookie) or Administrator Authorization.
+//   Navigation: Never restarts on internal view navigation.
 // ---------------------------------------------------------------------------
 const INTRO_DURATION_MS = 25_000;
-const INTRO_RING_CIRCUMFERENCE = 2 * Math.PI * 52; // 326.7256
+const INTRO_RING_CIRCUMFERENCE = 2 * Math.PI * 64; // 402.1239
 let introTimerId = null;
+let introRafId = null;
+let introFallbackTimerA = null;
+let introFallbackTimerB = null;
+let introVideoWatchdogId = null;
+let introCompleted = false;
+
+function stopAllIntroMediaAndTimers() {
+  if (introTimerId) {
+    clearInterval(introTimerId);
+    introTimerId = null;
+  }
+  if (introRafId) {
+    cancelAnimationFrame(introRafId);
+    introRafId = null;
+  }
+  if (introFallbackTimerA) {
+    clearTimeout(introFallbackTimerA);
+    introFallbackTimerA = null;
+  }
+  if (introFallbackTimerB) {
+    clearTimeout(introFallbackTimerB);
+    introFallbackTimerB = null;
+  }
+  if (introVideoWatchdogId) {
+    clearTimeout(introVideoWatchdogId);
+    introVideoWatchdogId = null;
+  }
+  const videoEl = document.getElementById("intro-hero-video");
+  if (videoEl) {
+    try {
+      videoEl.pause();
+    } catch {
+      // Ignore pause errors on detached media
+    }
+  }
+}
 
 function clearPrivateState() {
   closeActiveBoardroomSession();
@@ -2944,16 +3200,16 @@ function setGatePhase(phase) {
   const introEl = document.getElementById("startup-intro-screen");
   const authEl = document.getElementById("auth-gate-screen");
   const shellEl = document.getElementById("app-shell");
-  if (introEl) introEl.hidden = phase !== "intro";
+  if (introEl) {
+    introEl.classList.remove("is-exiting");
+    introEl.hidden = phase !== "intro";
+  }
   if (authEl) authEl.hidden = phase !== "auth";
   if (shellEl) shellEl.hidden = phase !== "terminal";
 }
 
 async function lockToAuthGate(message = null) {
-  if (introTimerId) {
-    clearInterval(introTimerId);
-    introTimerId = null;
-  }
+  stopAllIntroMediaAndTimers();
   clearPrivateState();
   setGatePhase("auth");
   const errEl = document.getElementById("gate-auth-error");
@@ -3011,12 +3267,55 @@ async function signOutAndLock(toastMsg = "Signed out.") {
 }
 
 async function unlockTerminal() {
+  stopAllIntroMediaAndTimers();
   setGatePhase("terminal");
   updateGlobalChrome();
-  // Always land on Command Centre after unlocking (prevent direct-route bypass confusion)
   const targetView = VIEW_LABELS[state.view] ? state.view : "overview";
   await navigate(targetView);
 }
+
+async function completeIntroSequence() {
+  if (introCompleted) return;
+  introCompleted = true;
+  stopAllIntroMediaAndTimers();
+
+  const introEl = document.getElementById("startup-intro-screen");
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (introEl && !reducedMotion) {
+    introEl.classList.add("is-exiting");
+    await new Promise((resolve) => setTimeout(resolve, 360));
+  }
+
+  // If the user already holds a valid server-verified HttpOnly session cookie, enter the Command Centre directly.
+  // Otherwise, present the fail-closed Administrator Authorization gate.
+  try {
+    await syncAuthStatus();
+    if (state.adminAuthenticated) {
+      await unlockTerminal();
+      return;
+    }
+  } catch {
+    // Fall through cleanly to auth gate
+  }
+  await lockToAuthGate();
+}
+
+document.getElementById("skip-intro-btn")?.addEventListener("click", () => {
+  completeIntroSequence();
+});
+
+document.getElementById("intro-audio-btn")?.addEventListener("click", () => {
+  const videoEl = document.getElementById("intro-hero-video");
+  const btn = document.getElementById("intro-audio-btn");
+  if (!videoEl || !btn) return;
+  videoEl.muted = !videoEl.muted;
+  const unmuted = !videoEl.muted;
+  btn.textContent = unmuted ? "SOUND ON" : "SOUND OFF";
+  btn.setAttribute("aria-pressed", unmuted ? "true" : "false");
+  if (unmuted && videoEl.paused) {
+    videoEl.play().catch(() => {});
+  }
+});
 
 document.getElementById("gate-auth-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -3096,28 +3395,49 @@ function enforceGateOnNavigation() {
 window.addEventListener("hashchange", enforceGateOnNavigation);
 window.addEventListener("popstate", enforceGateOnNavigation);
 
-function startBrandIntroSequence() {
-  clearPrivateState();
-  // Strip any internal route hash attempt on fresh load/reload while keeping initial gate sealed
-  state.view = "overview";
-  setGatePhase("intro");
+function startStage2Countdown() {
+  if (introCompleted || state.gatePhase !== "intro") return;
+  stopAllIntroMediaAndTimers();
 
+  const introEl = document.getElementById("startup-intro-screen");
+  const welcomeStage = document.getElementById("intro-stage-welcome");
+  const countdownStage = document.getElementById("intro-stage-countdown");
+  const stageLabel = document.getElementById("intro-stage-label");
+  const audioBtn = document.getElementById("intro-audio-btn");
   const secEl = document.getElementById("intro-seconds-left");
   const ringEl = document.getElementById("intro-ring-progress");
   const barEl = document.getElementById("intro-progress-fill");
+
+  if (introEl) introEl.dataset.introStage = "countdown";
+  if (welcomeStage) welcomeStage.hidden = true;
+  if (countdownStage) countdownStage.hidden = false;
+  if (stageLabel) stageLabel.textContent = "STAGE 2 / 2 · INITIALISING COMMAND CENTRE";
+  if (audioBtn) audioBtn.hidden = true;
+
   if (ringEl) {
     ringEl.style.strokeDasharray = `${INTRO_RING_CIRCUMFERENCE.toFixed(4)}`;
     ringEl.style.strokeDashoffset = "0";
   }
 
+  // Accurate elapsed-time countdown strictly AFTER Stage 1 finishes: 25, 24, 23 ... 1, 0
   const startedAt = performance.now();
+  let lastDisplayedSec = 25;
+
   const updateProgress = () => {
+    if (introCompleted || state.gatePhase !== "intro") return;
     const elapsed = performance.now() - startedAt;
     const remainingMs = Math.max(0, INTRO_DURATION_MS - elapsed);
     const pct = Math.min(1, elapsed / INTRO_DURATION_MS);
-    const secs = Math.ceil(remainingMs / 1000);
+    const secs = Math.max(0, Math.ceil(remainingMs / 1000));
 
-    if (secEl) secEl.textContent = String(secs);
+    if (secEl) {
+      secEl.textContent = String(secs);
+      if (secs !== lastDisplayedSec) {
+        lastDisplayedSec = secs;
+        secEl.classList.add("tick");
+        setTimeout(() => secEl.classList.remove("tick"), 160);
+      }
+    }
     if (ringEl) {
       ringEl.style.strokeDashoffset = String((INTRO_RING_CIRCUMFERENCE * pct).toFixed(2));
     }
@@ -3126,18 +3446,158 @@ function startBrandIntroSequence() {
     }
 
     if (elapsed >= INTRO_DURATION_MS) {
-      if (introTimerId) {
-        clearInterval(introTimerId);
-        introTimerId = null;
-      }
-      lockToAuthGate();
+      if (secEl) secEl.textContent = "0";
+      if (ringEl) ringEl.style.strokeDashoffset = String(INTRO_RING_CIRCUMFERENCE.toFixed(2));
+      if (barEl) barEl.style.width = "100%";
+      completeIntroSequence();
+      return;
     }
+    introRafId = requestAnimationFrame(updateProgress);
   };
 
   updateProgress();
-  introTimerId = setInterval(updateProgress, 100);
+  // Safety interval keeps accurate progress even if browser throttles RAF in a background tab
+  introTimerId = setInterval(() => {
+    if (!introCompleted && state.gatePhase === "intro" && performance.now() - startedAt >= INTRO_DURATION_MS) {
+      completeIntroSequence();
+    }
+  }, 200);
 }
 
-// Always boot into Screen 1 (exact 25-second official brand introduction) -> Screen 2 -> Screen 3
+function runStage1VisualFallback(reducedMotion = false) {
+  if (introCompleted || state.gatePhase !== "intro") return;
+  if (introVideoWatchdogId) {
+    clearTimeout(introVideoWatchdogId);
+    introVideoWatchdogId = null;
+  }
+
+  const videoEl = document.getElementById("intro-hero-video");
+  const fallbackEl = document.getElementById("intro-fallback-scenes");
+  const scene1 = document.getElementById("intro-scene-1");
+  const scene2 = document.getElementById("intro-scene-2");
+  const audioBtn = document.getElementById("intro-audio-btn");
+  const progressBar = document.getElementById("intro-video-progress");
+
+  if (videoEl) {
+    try {
+      videoEl.pause();
+    } catch {
+      // Ignore
+    }
+    videoEl.hidden = true;
+  }
+  if (audioBtn) audioBtn.hidden = true;
+  if (fallbackEl) fallbackEl.hidden = false;
+  if (scene1) scene1.classList.add("active");
+  if (scene2) scene2.classList.remove("active");
+  if (progressBar) progressBar.style.width = "35%";
+
+  const scene1Ms = reducedMotion ? 2200 : 3200;
+  const scene2Ms = reducedMotion ? 2200 : 3400;
+
+  introFallbackTimerA = setTimeout(() => {
+    if (introCompleted || state.gatePhase !== "intro") return;
+    if (scene1) scene1.classList.remove("active");
+    if (scene2) scene2.classList.add("active");
+    if (progressBar) progressBar.style.width = "85%";
+
+    introFallbackTimerB = setTimeout(() => {
+      if (progressBar) progressBar.style.width = "100%";
+      startStage2Countdown();
+    }, scene2Ms);
+  }, scene1Ms);
+}
+
+function startBrandIntroSequence() {
+  introCompleted = false;
+  stopAllIntroMediaAndTimers();
+  clearPrivateState();
+  state.view = "overview";
+  setGatePhase("intro");
+
+  const introEl = document.getElementById("startup-intro-screen");
+  const welcomeStage = document.getElementById("intro-stage-welcome");
+  const countdownStage = document.getElementById("intro-stage-countdown");
+  const stageLabel = document.getElementById("intro-stage-label");
+  const videoEl = document.getElementById("intro-hero-video");
+  const fallbackEl = document.getElementById("intro-fallback-scenes");
+  const audioBtn = document.getElementById("intro-audio-btn");
+  const videoBar = document.getElementById("intro-video-progress");
+
+  if (introEl) introEl.dataset.introStage = "video";
+  if (welcomeStage) welcomeStage.hidden = false;
+  if (countdownStage) countdownStage.hidden = true;
+  if (stageLabel) stageLabel.textContent = "STAGE 1 / 2 · CINEMATIC WELCOME";
+  if (fallbackEl) fallbackEl.hidden = true;
+  if (videoBar) videoBar.style.width = "0%";
+
+  const reducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  if (reducedMotion || !videoEl) {
+    runStage1VisualFallback(true);
+    return;
+  }
+
+  videoEl.hidden = false;
+  videoEl.muted = true;
+  videoEl.currentTime = 0;
+  if (audioBtn) {
+    audioBtn.hidden = false;
+    audioBtn.textContent = "SOUND OFF";
+    audioBtn.setAttribute("aria-pressed", "false");
+  }
+
+  let stage1Settled = false;
+  let playbackStarted = false;
+
+  const finishVideoToStage2 = () => {
+    if (stage1Settled || introCompleted) return;
+    stage1Settled = true;
+    if (introVideoWatchdogId) {
+      clearTimeout(introVideoWatchdogId);
+      introVideoWatchdogId = null;
+    }
+    if (videoBar) videoBar.style.width = "100%";
+    startStage2Countdown();
+  };
+
+  const fallbackIfBlocked = () => {
+    if (stage1Settled || introCompleted) return;
+    stage1Settled = true;
+    runStage1VisualFallback(false);
+  };
+
+  videoEl.onplaying = () => {
+    playbackStarted = true;
+    if (introVideoWatchdogId) {
+      clearTimeout(introVideoWatchdogId);
+      introVideoWatchdogId = null;
+    }
+  };
+  videoEl.ontimeupdate = () => {
+    if (videoEl.duration && Number.isFinite(videoEl.duration) && videoBar) {
+      const pct = Math.min(100, (videoEl.currentTime / videoEl.duration) * 100);
+      videoBar.style.width = `${pct.toFixed(1)}%`;
+    }
+  };
+  videoEl.onended = finishVideoToStage2;
+  videoEl.onerror = fallbackIfBlocked;
+
+  // Watchdog: if video stalls or cannot autoplay within 4.5s on slow mobile/browser, smoothly fall back to Scene 1 -> Scene 2
+  introVideoWatchdogId = setTimeout(() => {
+    if (!playbackStarted && !stage1Settled) {
+      fallbackIfBlocked();
+    }
+  }, 4500);
+
+  const playPromise = videoEl.play();
+  if (playPromise && typeof playPromise.catch === "function") {
+    playPromise.catch(() => {
+      fallbackIfBlocked();
+    });
+  }
+}
+
+// Always boot fresh website visits into Stage 1 (Cinematic Welcome) -> Stage 2 (Exact 25-second Countdown) -> Auth/Dashboard
 startBrandIntroSequence();
+
 

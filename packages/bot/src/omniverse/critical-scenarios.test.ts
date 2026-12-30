@@ -261,8 +261,8 @@ describe("OMNIVERSE Master Launch — Modular Providers, CSV Export & 10 Critica
       });
       expect(buyRes.ok).toBe(true);
       const pf = reg.indiaPaper.getSnapshot();
-      expect(pf?.reconciliation.reconciled).toBe(true);
-      expect(Math.abs(pf?.reconciliation.discrepancyInr ?? 999)).toBeLessThan(0.01);
+      expect(pf?.reconciliation?.reconciled).toBe(true);
+      expect(Math.abs(pf?.reconciliation?.discrepancyInr ?? 999)).toBeLessThan(0.01);
 
       // Duplicate order prevented by idempotency key
       const dupOrder = await reg.indiaPaper.submitOrder({
@@ -284,7 +284,7 @@ describe("OMNIVERSE Master Launch — Modular Providers, CSV Export & 10 Critica
       try {
         expect(reg2.scheduler.getHistory(10).length).toBeGreaterThanOrEqual(1);
         expect(reg2.indiaPaper.getSnapshot()?.positions.length).toBeGreaterThanOrEqual(1);
-        expect(reg2.indiaPaper.getSnapshot()?.reconciliation.reconciled).toBe(true);
+        expect(reg2.indiaPaper.getSnapshot()?.reconciliation?.reconciled).toBe(true);
       } finally {
         reg2.dispose();
       }

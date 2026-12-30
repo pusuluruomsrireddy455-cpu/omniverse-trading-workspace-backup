@@ -9,11 +9,13 @@
  * Note: Exchanges may modify holidays via subsequent circulars.
  */
 
+import type { MarketSessionState } from "./types.js";
+
 export const INDIA_TIMEZONE = "Asia/Kolkata";
 
 export type IndianExchange = "NSE" | "BSE";
 export type IndianSegment = "INDEX" | "EQUITY" | "ETF";
-export type MarketSessionState = "PRE_OPEN" | "OPEN" | "POST_CLOSE" | "CLOSED" | "UNKNOWN";
+export type { MarketSessionState };
 
 export interface ExchangeHoliday {
   date: string; // YYYY-MM-DD in Asia/Kolkata

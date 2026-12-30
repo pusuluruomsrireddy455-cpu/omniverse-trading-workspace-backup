@@ -38,12 +38,34 @@ function asPlainObject(val: unknown): Record<string, unknown> {
   return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
 }
 
-function isSecureRequest(req: FastifyRequest): boolean {
+export function isSecureRequest(req: FastifyRequest): boolean {
   if (process.env.FORCE_SECURE_COOKIE === "true") return true;
-  const proto = req.headers["x-forwarded-proto"];
-  const protoStr = Array.isArray(proto) ? proto[0] : proto;
-  if (protoStr && protoStr.toLowerCase().includes("https")) return true;
-  return (req as { protocol?: string }).protocol === "https";
+
+  const protoHeader = req.headers["x-forwarded-proto"];
+  const protoRaw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+  if (protoRaw) {
+    const firstProto = protoRaw.split(",")[0]?.trim().toLowerCase();
+    if (firstProto === "https") return true;
+  }
+
+  const forwardedHeader = req.headers.forwarded;
+  const forwardedRaw = Array.isArray(forwardedHeader) ? forwardedHeader[0] : forwardedHeader;
+  if (forwardedRaw && /\bproto=https\b/i.test(forwardedRaw)) return true;
+
+  if ((req as { protocol?: string }).protocol === "https") return true;
+
+  // Defensive fallback behind reverse proxies that omit X-Forwarded-Proto:
+  // browsers only emit https:// Origin or Referer headers when the document was served over HTTPS.
+  const originHeader = Array.isArray(req.headers.origin) ? req.headers.origin[0] : req.headers.origin;
+  if (typeof originHeader === "string" && originHeader.toLowerCase().startsWith("https://")) {
+    return true;
+  }
+  const refererHeader = Array.isArray(req.headers.referer) ? req.headers.referer[0] : req.headers.referer;
+  if (typeof refererHeader === "string" && refererHeader.toLowerCase().startsWith("https://")) {
+    return true;
+  }
+
+  return false;
 }
 
 function parseExecutionTiming(val: unknown): BacktestExecutionTiming {

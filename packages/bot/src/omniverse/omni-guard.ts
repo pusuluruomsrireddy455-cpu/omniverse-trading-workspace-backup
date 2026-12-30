@@ -324,6 +324,31 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
         }
       }
 
+      // 3b. Non-tradable index protection (cash/benchmark indices cannot be directly traded)
+      if (req.isDirectlyTradable === false) {
+        return reject(
+          "INDEX_NOT_TRADABLE",
+          `${req.symbol} is a benchmark/sector index and is not directly tradable in spot/cash equity mode (no F&O/derivatives enabled).`,
+          notional,
+        );
+      }
+
+      // 3c. Unavailable or explicitly stale quote guard
+      if (req.priceProvenance === "UNAVAILABLE") {
+        return reject(
+          "MARKET_PRICE_UNAVAILABLE",
+          `Market price for ${req.symbol} is UNAVAILABLE; order blocked by fail-closed data guard.`,
+          notional,
+        );
+      }
+      if (req.isStaleQuote === true) {
+        return reject(
+          "STALE_MARKET_DATA",
+          `Market price for ${req.symbol} is marked stale; refresh market data before submitting order.`,
+          notional,
+        );
+      }
+
       // 4. Max single-order notional
       if (notional > this.limits.maxOrderNotionalUsd) {
         return reject(

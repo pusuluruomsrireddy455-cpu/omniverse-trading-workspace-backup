@@ -130,17 +130,25 @@ function baseSnapshot(registry: OmniverseRegistry, engineId: EngineId): EngineSn
   if (engine) return engine.health();
   return {
     id: engineId,
+    code: ENGINE_META[engineId].code,
     name: ENGINE_META[engineId].name,
-    role: ENGINE_META[engineId].roleTitle,
+    division: "PROPRIETARY_TRADING",
+    responsibility: ENGINE_META[engineId].roleTitle,
     status: "OFFLINE",
-    mode: "PAPER_ONLY",
+    lastUpdated: Date.now(),
     invocationCount: 0,
     errorCount: 1,
+    lastLatencyMs: null,
     avgLatencyMs: 0,
-    lastRunAt: null,
-    lastError: "Engine contract not registered in OmniverseRegistry.",
-    dependencies: [],
-    note: "Unavailable",
+    metrics: {},
+    recentErrors: [
+      {
+        timestamp: Date.now(),
+        code: "ENGINE_NOT_REGISTERED",
+        message: "Engine contract not registered in OmniverseRegistry.",
+      },
+    ],
+    interfaces: { inputs: [], outputs: [] },
   };
 }
 
@@ -280,18 +288,18 @@ export function buildEngineBoardReport(
     const ks = registry.guard.getKillSwitch();
     const limits = registry.guard.getLimits();
     const chain = registry.guard.verifyAuditChain();
-    const recentRejects = registry.guard.getAuditLog(50).filter((a) => !a.allowed);
+    const recentRejects = registry.guard.getAuditLog(50).filter((a) => a.decision === "REJECTED");
     evidence.push(
       ev("E6", "paper_trading_only", String(ctx.paperTradingOnly)),
       ev("E6", "admin_auth_enabled", String(ctx.adminAuthEnabled)),
       ev("E6", "kill_switch_engaged", String(ks.engaged)),
       ev("E6", "audit_chain_intact", `${chain.intact} (${chain.checkedEntries} entries)`),
       ev("E6", "recent_rejections", String(recentRejects.length)),
-      ev("E6", "max_daily_loss_cap", formatUsdWithInrText(limits.maxDailyLossUsd, ctx.fxUsdInr)),
+      ev("E6", "max_daily_loss_cap", formatUsdWithInrText(limits.dailyLossLimitUsd, ctx.fxUsdInr)),
     );
     completedFacts.push(
       `Audit chain integrity: ${chain.intact ? "INTACT" : `BROKEN at ${chain.brokenAtId}`} across ${chain.checkedEntries} record(s).`,
-      `Fail-closed ADMIN_PASSWORD-only authentication (scrypt + timingSafeEqual + HttpOnly SameSite=Strict cookie): ${ctx.adminAuthEnabled ? "ENABLED" : "DISABLED (FAIL-CLOSED)"}.`,
+      `Fail-closed ADMIN_PASSWORD-only authentication (scrypt + timingSafeEqual + HMAC-signed HttpOnly session cookie): ${ctx.adminAuthEnabled ? "ENABLED" : "DISABLED (FAIL-CLOSED)"}.`,
       `PAPER_TRADING_ONLY=true permanently enforced; live real-money execution disabled.`,
     );
     if (ks.engaged) {
@@ -389,8 +397,8 @@ export function buildEngineBoardReport(
     latencyAvgMs: avgLatency,
     invocationCount: snap.invocationCount,
     errorCount: snap.errorCount,
-    lastRunAt: snap.lastRunAt,
-    lastError: snap.lastError,
+    lastRunAt: snap.lastUpdated,
+    lastError: snap.recentErrors[0]?.message ?? null,
     summary,
     doingNow,
     completedFacts,

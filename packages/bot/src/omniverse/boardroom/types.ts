@@ -1,4 +1,4 @@
-import type { EngineId, EngineStatus } from "../types.js";
+import type { EngineHealthStatus, EngineId } from "../types.js";
 
 export type BoardroomMeetingStatus = "ACTIVE" | "ENDED";
 
@@ -28,7 +28,7 @@ export interface BoardroomMemberReport {
   roleTitle: string;
   responsibilities: string[];
   reportMode: "DETERMINISTIC_BACKEND_ADAPTER";
-  status: EngineStatus;
+  status: EngineHealthStatus;
   latencyAvgMs: number;
   invocationCount: number;
   errorCount: number;

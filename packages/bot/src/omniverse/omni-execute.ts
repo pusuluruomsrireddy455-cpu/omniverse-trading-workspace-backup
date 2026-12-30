@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { BaseOmniverseEngine } from "./engine-base.js";
+import { estimateIndianEquityCharges, validateInstrumentRules, type IndianExchange } from "./india-market.js";
 import type { OmniDataEngine } from "./omni-data.js";
 import type { OmniGuardEngine } from "./omni-guard.js";
 import type {
@@ -375,6 +376,13 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     if (!instrument) {
       return { ok: false, code: "UNKNOWN_INSTRUMENT", error: `Unsupported symbol: ${request.symbol}` };
     }
+    if (instrument.tradable === false || instrument.segment === "INDEX") {
+      return {
+        ok: false,
+        code: "INDEX_NOT_TRADABLE",
+        error: `${instrument.symbol} (${instrument.displayName}) is a non-tradable index. Select an underlying equity instead (no F&O/derivatives enabled).`,
+      };
+    }
 
     const clientOrderId =
       typeof request.clientOrderId === "string" && request.clientOrderId.trim()
@@ -392,15 +400,32 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     if (!Number.isFinite(quantity) || quantity <= 0) {
       return { ok: false, code: "INVALID_QUANTITY", error: "Order quantity must be a positive number." };
     }
-    if (quantity + 1e-12 < instrument.minQty) {
-      return {
-        ok: false,
-        code: "BELOW_MIN_QTY",
-        error: `Order quantity (${quantity}) is below minimum quantity (${instrument.minQty}) for ${instrument.symbol}.`,
-      };
-    }
     if (request.type === "LIMIT" && (!Number.isFinite(request.limitPrice) || (request.limitPrice as number) <= 0)) {
       return { ok: false, code: "INVALID_LIMIT_PRICE", error: "LIMIT orders require a positive finite limitPrice." };
+    }
+    const ruleCheck = validateInstrumentRules({
+      symbol: instrument.symbol,
+      tradable: instrument.tradable,
+      minQty: instrument.minQty,
+      qtyStep: instrument.qtyStep,
+      tickSize: instrument.tickSize,
+      quantity,
+      limitPrice: request.type === "LIMIT" ? (request.limitPrice as number) : undefined,
+    });
+    if (!ruleCheck.ok) {
+      return {
+        ok: false,
+        code: ruleCheck.code ?? "INVALID_ORDER",
+        error: ruleCheck.error ?? `Order failed validation for ${instrument.symbol}.`,
+      };
+    }
+
+    if (request.priceProvenance === "UNAVAILABLE") {
+      return {
+        ok: false,
+        code: "MARKET_PRICE_UNAVAILABLE",
+        error: `Verified market price for ${instrument.symbol} is UNAVAILABLE. Order was not submitted.`,
+      };
     }
 
     const refPrice =
@@ -415,8 +440,52 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         : "Deterministic offline seed price");
     const priceTimestamp = request.priceTimestamp ?? null;
 
+    const currency = instrument.marketClass === "NSE_BSE" ? "INR" : instrument.quoteCurrency;
+    const exchange =
+      instrument.exchange ||
+      (instrument.marketClass === "NSE_BSE"
+        ? instrument.symbol.toUpperCase().endsWith(".BO")
+          ? "BSE"
+          : "NSE"
+        : instrument.venue);
+
     const validationPrice =
       request.type === "LIMIT" && request.limitPrice && request.limitPrice > 0 ? request.limitPrice : refPrice;
+
+    const provenanceWarning =
+      priceProvenance === "DELAYED"
+        ? "Simulated fill priced using DELAYED public market data (not a real-time exchange quote)."
+        : priceProvenance === "HISTORICAL"
+        ? "Simulated fill priced using HISTORICAL candle data (stale/end-of-day quote, not real-time)."
+        : priceProvenance === "CACHED"
+        ? "Simulated fill priced using a recently CACHED market quote (not freshly polled)."
+        : undefined;
+
+    const estimatedCharges =
+      instrument.marketClass === "NSE_BSE"
+        ? (() => {
+            const indiaExchange: IndianExchange = exchange === "BSE" ? "BSE" : "NSE";
+            const est = estimateIndianEquityCharges({
+              exchange: indiaExchange,
+              side: request.side,
+              turnoverInr: quantity * validationPrice,
+            });
+            return {
+              exchange: indiaExchange,
+              currency: "INR" as const,
+              brokerageInr: est.brokerageInr,
+              sttInr: est.sttInr,
+              exchangeTxnChargeInr: est.exchangeTxnInr,
+              sebiFeeInr: est.sebiChargesInr,
+              stampDutyInr: est.stampDutyInr,
+              gstInr: est.gstInr,
+              totalChargesInr: est.totalChargesInr,
+              effectiveBps: est.effectiveBps,
+              isEstimate: true as const,
+              disclaimer: est.disclaimer,
+            };
+          })()
+        : undefined;
 
     // 1. Check available virtual cash / position sufficiency (accounting for OPEN resting LIMIT orders)
     const existingPos = this.positions[instrument.symbol.toUpperCase()];
@@ -464,6 +533,10 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       currentPositionNotional: (existingPos ? existingPos.quantity * existingPos.lastPrice : 0) + openPosBuyNotional,
       totalOpenNotional: this.getTotalOpenNotional() + openBuyNotional,
       strategyId: request.strategyId,
+      isDirectlyTradable: true,
+      priceProvenance,
+      priceTimestamp,
+      isStaleQuote: request.isStaleQuote,
     });
 
     if (!riskCheck.allowed) {
@@ -489,6 +562,9 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
         updatedAt: Date.now(),
         executionMode: "PAPER_ONLY",
         rejectionReason: riskCheck.reason,
+        currency,
+        exchange,
+        ...(provenanceWarning ? { warning: provenanceWarning } : {}),
       };
       this.orders.unshift(rejectedOrder);
       if (this.orders.length > 300) this.orders.length = 300;
@@ -519,6 +595,10 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       executionMode: "PAPER_ONLY",
+      currency,
+      exchange,
+      ...(provenanceWarning ? { warning: provenanceWarning } : {}),
+      ...(estimatedCharges ? { estimatedCharges } : {}),
     };
 
     const resultOrder = this.adapter.submit(baseOrder, refPrice);
@@ -565,6 +645,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
           realizedPnlUsd: 0,
           priceProvenance: order.priceProvenance,
           priceTimestamp: order.priceTimestamp ?? null,
+          currency: order.currency,
+          exchange: order.exchange,
           updatedAt: Date.now(),
         };
       } else {
@@ -627,6 +709,8 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
       priceTimestamp: order.priceTimestamp ?? null,
       executedAt: Date.now(),
       executionMode: "PAPER_ONLY",
+      currency: order.currency,
+      exchange: order.exchange,
     };
     this.trades.unshift(trade);
     if (this.trades.length > 500) this.trades.length = 500;

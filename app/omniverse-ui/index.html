@@ -20,32 +20,104 @@
     <link rel="stylesheet" href="/boardroom-meeting.css" />
   </head>
   <body data-view="overview" data-gate="intro">
-    <!-- SCREEN 1 — OFFICIAL BRAND INTRODUCTION (EXACT 25-SECOND SEQUENCE) -->
-    <section id="startup-intro-screen" class="gate-screen intro-screen" role="dialog" aria-modal="true" aria-label="OMNIVERSE TRADING Brand Introduction">
+    <!-- SCREEN 1 — 2-STAGE CINEMATIC WEBSITE OPENING -->
+    <!--   Stage 1: Full-screen cinematic MP4 video (with graceful Scene 1 -> Scene 2 visual fallback) -->
+    <!--   Stage 2: Exact 25-second emerald circular countdown strictly AFTER Stage 1 finishes -->
+    <section
+      id="startup-intro-screen"
+      class="gate-screen intro-screen"
+      data-intro-stage="video"
+      role="dialog"
+      aria-modal="true"
+      aria-label="OMNIVERSE TRADING Cinematic Introduction"
+    >
       <div class="intro-grid-bg" aria-hidden="true"></div>
-      <div class="intro-content">
-        <div class="intro-logo-frame">
-          <img
-            src="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
-            alt="OMNIVERSE TRADING Official Logo"
-            class="intro-logo-img"
-            referrerpolicy="no-referrer"
-          />
+      <div class="intro-ambient-glow" aria-hidden="true"></div>
+
+      <!-- Top discreet controls bar (Stage indicator + Audio toggle + Skip Intro) -->
+      <div class="intro-topbar">
+        <span id="intro-stage-label" class="intro-stage-label">STAGE 1 / 2 · CINEMATIC WELCOME</span>
+        <div class="intro-top-actions">
+          <button id="intro-audio-btn" class="intro-control-btn" type="button" aria-pressed="false" title="Toggle Intro Audio">
+            SOUND OFF
+          </button>
+          <button id="skip-intro-btn" class="intro-control-btn intro-skip-btn" type="button">
+            SKIP INTRO →
+          </button>
         </div>
-        <div class="intro-brand-tag">INSTITUTIONAL QUANTITATIVE &amp; INDIAN PAPER-TRADING PLATFORM</div>
-        <div class="intro-countdown-wrap" aria-live="polite">
-          <svg class="intro-ring" viewBox="0 0 120 120" width="112" height="112" aria-hidden="true">
-            <circle class="intro-ring-track" cx="60" cy="60" r="52"></circle>
-            <circle id="intro-ring-progress" class="intro-ring-progress" cx="60" cy="60" r="52"></circle>
-          </svg>
-          <div class="intro-countdown-num">
-            <span id="intro-seconds-left">25</span>
-            <small>SEC</small>
+      </div>
+
+      <!-- STAGE 1: CINEMATIC WELCOME (MP4 VIDEO + SEQUENTIAL SCENE 1 -> SCENE 2 FALLBACK) -->
+      <div id="intro-stage-welcome" class="intro-stage intro-stage-welcome">
+        <div class="intro-media-stage">
+          <video
+            id="intro-hero-video"
+            class="intro-hero-video"
+            src="/assets/aistudio/authenticated_video_cdc1acbf690f93f2ab22d1e848e4cf3a0c7a65efe75156db304c36ca714de1bd_6011867d.mp4"
+            poster="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
+            autoplay
+            muted
+            playsinline
+            preload="auto"
+          ></video>
+
+          <!-- Graceful sequential 2-scene fallback if video fails/stalls or prefers-reduced-motion -->
+          <div id="intro-fallback-scenes" class="intro-fallback-scenes" hidden>
+            <img
+              id="intro-scene-1"
+              src="/assets/aistudio/8A34F132-3E14-4944-B782-A08332D2AA70_b13f83e8.png"
+              alt="OMNIVERSE TRADING Emerald Globe & Infinity Emblem"
+              class="intro-scene-img active"
+              referrerpolicy="no-referrer"
+            />
+            <img
+              id="intro-scene-2"
+              src="/assets/aistudio/5A6413A8-90BB-4B14-A236-A8DBEC37B2DF_2275111e.png"
+              alt="OMNIVERSE TRADING — Analyse, Strategise, Trade, Grow — Next Gen Trading Intelligence"
+              class="intro-scene-img"
+              referrerpolicy="no-referrer"
+            />
           </div>
         </div>
-        <div class="intro-progress-bar"><span id="intro-progress-fill"></span></div>
-        <div class="intro-status">INITIALIZING SECURE TERMINAL · PAPER_TRADING_ONLY=TRUE · INR PRIMARY</div>
-        <div class="intro-disclaimer">Virtual paper trading only. Zero real-money order routing. Automatic transition to Administrator Authorization.</div>
+
+        <div class="intro-welcome-foot">
+          <div class="intro-video-bar"><span id="intro-video-progress"></span></div>
+          <div class="intro-welcome-caption">OMNIVERSE TRADING · ANALYSE · STRATEGISE · TRADE · GROW · NEXT GEN TRADING INTELLIGENCE</div>
+        </div>
+      </div>
+
+      <!-- STAGE 2: EXACT 25-SECOND COMMAND CENTRE INITIALISATION COUNTDOWN (STARTS AFTER STAGE 1) -->
+      <div id="intro-stage-countdown" class="intro-stage intro-stage-countdown" hidden>
+        <div class="intro-content">
+          <div class="intro-logo-frame">
+            <img
+              src="/assets/aistudio/5A6413A8-90BB-4B14-A236-A8DBEC37B2DF_2275111e.png"
+              alt="OMNIVERSE TRADING Official Brand Visual"
+              class="intro-logo-img"
+              referrerpolicy="no-referrer"
+            />
+          </div>
+
+          <h1 class="intro-heading-main">OMNIVERSE TRADING</h1>
+          <div class="intro-heading-sub">GLOBAL INTELLIGENCE SYSTEM</div>
+          <div class="intro-heading-init">INITIALISING YOUR COMMAND CENTRE</div>
+
+          <div class="intro-countdown-wrap" aria-live="polite">
+            <svg class="intro-ring" viewBox="0 0 160 160" width="144" height="144" aria-hidden="true">
+              <circle class="intro-ring-outer" cx="80" cy="80" r="74"></circle>
+              <circle class="intro-ring-track" cx="80" cy="80" r="64"></circle>
+              <circle id="intro-ring-progress" class="intro-ring-progress" cx="80" cy="80" r="64"></circle>
+            </svg>
+            <div class="intro-countdown-num">
+              <span id="intro-seconds-left">25</span>
+              <small>SECONDS</small>
+            </div>
+          </div>
+
+          <div class="intro-progress-bar"><span id="intro-progress-fill"></span></div>
+          <div class="intro-status">8 INTELLIGENCE ENGINES · PAPER_TRADING_ONLY=TRUE · INR PRIMARY</div>
+          <div class="intro-disclaimer">Virtual paper trading only. Zero real-money order routing. Automatic transition on completion.</div>
+        </div>
       </div>
     </section>
 
@@ -102,7 +174,10 @@
               referrerpolicy="no-referrer"
             />
           </div>
-          <span class="ref-brand-name">OMNIVERSE</span>
+          <div class="ref-brand-stack">
+            <span class="ref-brand-name">OMNIVERSE</span>
+            <span class="ref-brand-sub">TRADING</span>
+          </div>
           <span id="backend-conn-status" class="ref-status-pill">
             <span class="ref-dot"></span>
             <span id="backend-conn-label">INIT</span>
@@ -113,33 +188,34 @@
         </div>
 
         <nav class="ref-top-nav" id="nav-list" aria-label="Primary Navigation">
-          <button class="nav-item active" data-view="overview" type="button">Command Centre</button>
-          <button class="nav-item" data-view="india" type="button">Indian Market</button>
-          <button class="nav-item" data-view="terminal" type="button">International</button>
-          <button class="nav-item" data-view="crypto" type="button">Cryptocurrency</button>
-          <button class="nav-item" data-view="forex" type="button">Forex</button>
-          <button class="nav-item" data-view="commodities" type="button">Commodities</button>
+          <button class="nav-item active" data-view="overview" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg><span>Command Centre</span></button>
+          <button class="nav-item" data-view="india" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7"/></svg><span>Indian Markets</span></button>
+          <button class="nav-item" data-view="terminal" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>International Markets</span></button>
+          <button class="nav-item" data-view="crypto" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 8h4a2 2 0 0 1 0 4h-4zm0 4h4.5a2 2 0 0 1 0 4H9.5zM11 6v2m2-2v2m-2 8v2m2-2v2"/></svg><span>Cryptocurrency</span></button>
+          <button class="nav-item" data-view="forex" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M16 7.5c0-1.7-1.8-3-4-3s-4 1.3-4 3 1.5 2.6 4 3.2 4 1.5 4 3.3-1.8 3-4 3-4-1.3-4-3"/></svg><span>Forex</span></button>
+          <button class="nav-item" data-view="commodities" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l4-6h10l4 6H3zm4-6 3-5h4l3 5"/></svg><span>Commodities</span></button>
           <div class="nav-sep" aria-hidden="true"></div>
-          <button class="nav-item" data-view="watchlist" type="button">Watchlist</button>
-          <button class="nav-item" data-view="strategies" type="button">Strategy Lab</button>
-          <button class="nav-item" data-view="backtest" type="button">Backtest Centre</button>
-          <button class="nav-item" data-view="paper" type="button">Paper Trading</button>
-          <button class="nav-item" data-view="risk" type="button">Risk Centre</button>
-          <button class="nav-item" data-view="engines" type="button">Engine Control</button>
-          <button class="nav-item" data-view="performance" type="button">Performance</button>
-          <button class="nav-item" data-view="api_monitor" type="button">API Monitor</button>
+          <button class="nav-item" data-view="intelligence" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M7 14l3-4 3 2 4-6"/><circle cx="7" cy="14" r="1.2"/><circle cx="17" cy="6" r="1.2"/></svg><span>Market Intelligence</span></button>
+          <button class="nav-item" data-view="strategies" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v5l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg><span>Strategy Lab</span></button>
+          <button class="nav-item" data-view="backtest" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4l3 2"/></svg><span>Backtest Centre</span></button>
+          <button class="nav-item" data-view="paper" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Paper Trading</span></button>
+          <button class="nav-item" data-view="risk" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 5 3.2 8.2 7 9.5 3.8-1.3 7-4.5 7-9.5V6l-7-3z"/><path d="M9.5 12.2 11.2 14l3.5-3.8"/></svg><span>Risk Centre</span></button>
+          <button class="nav-item" data-view="engines" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3m-2.9-7.1-2.1 2.1M7 17l-2.1 2.1m0-14.2L7 7m10 10 2.1 2.1"/></svg><span>Engine Control</span></button>
+          <button class="nav-item" data-view="performance" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16v-4m4 4V8m4 8v-6m4 6V5"/></svg><span>Performance</span></button>
+          <button class="nav-item" data-view="api_monitor" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h3l2-6 4 12 2-6h5"/></svg><span>API Monitor</span></button>
+          <button class="nav-item" data-view="settings" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span>Settings</span></button>
           <div class="nav-sep" aria-hidden="true"></div>
-          <button class="nav-item" data-view="brokers" type="button">Brokers</button>
-          <button class="nav-item" data-view="vault" type="button">API Vault</button>
-          <button class="nav-item" data-view="portfolio" type="button">INR Portfolio</button>
-          <button class="nav-item" data-view="research" type="button">Research</button>
-          <button class="nav-item" data-view="automation" type="button">Automation</button>
-          <button class="nav-item" data-view="reports" type="button">Reports</button>
-          <button class="nav-item" data-view="alerts" type="button">Alerts</button>
-          <button class="nav-item" data-view="ops" type="button">Operations</button>
+          <button class="nav-item nav-item-sub" data-view="watchlist" type="button">Watchlist</button>
+          <button class="nav-item nav-item-sub" data-view="brokers" type="button">Brokers</button>
+          <button class="nav-item nav-item-sub" data-view="vault" type="button">API Vault</button>
+          <button class="nav-item nav-item-sub" data-view="portfolio" type="button">INR Portfolio</button>
+          <button class="nav-item nav-item-sub" data-view="research" type="button">Research</button>
+          <button class="nav-item nav-item-sub" data-view="automation" type="button">Automation</button>
+          <button class="nav-item nav-item-sub" data-view="reports" type="button">Reports</button>
+          <button class="nav-item nav-item-sub" data-view="alerts" type="button">Alerts</button>
+          <button class="nav-item nav-item-sub" data-view="ops" type="button">Operations</button>
           <button class="nav-item nav-item-boardroom" data-view="boardroom" type="button">Boardroom</button>
           <button class="nav-item nav-item-boardroom" data-view="boardroom_live" type="button">Boardroom Live</button>
-          <button class="nav-item" data-view="settings" type="button">Settings</button>
           <div class="sidebar-guard" id="sidebar-guard"><span class="sg-shield">&#128737;</span><div><strong>OMNI GUARD</strong><small id="sidebar-guard-text">Risk Protection Active</small></div></div>
         </nav>
 

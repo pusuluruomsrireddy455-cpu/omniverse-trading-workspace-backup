@@ -7,6 +7,7 @@ import fastifyStatic from "@fastify/static";
 import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import { appRouter } from "@opentrader/trpc";
 import { adminAuth, createContext } from "./trpc.js";
+import { parseCookieValue, SESSION_COOKIE_NAME } from "./auth.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
 import { registerOmniverseUpgradeRoutes } from "./omniverse/upgrade-routes.js";
 import { registerBoardroomRoutes } from "./omniverse/boardroom/routes.js";
@@ -38,6 +39,9 @@ const BLOCKED_PATH_PATTERN =
 
 const APPROVED_ASSET_EXT_PATTERN = /\.(png|jpe?g|webp|svg|ico)$/i;
 
+const APPROVED_INTRO_VIDEO_PATH =
+  "/assets/aistudio/authenticated_video_cdc1acbf690f93f2ab22d1e848e4cf3a0c7a65efe75156db304c36ca714de1bd_6011867d.mp4";
+
 /**
  * Parse comma-separated ALLOWED_ORIGINS env var.
  * Empty list means same-origin only (no cross-origin reflection).
@@ -59,6 +63,7 @@ function parseAllowedOrigins(): string[] {
 export const createServer = (params: CreateServerOptions) => {
   const fastify = Fastify({
     logger: false,
+    trustProxy: true,
     routerOptions: {
       maxParamLength: 1000,
     },
@@ -70,7 +75,12 @@ export const createServer = (params: CreateServerOptions) => {
   const omniverseUiDir = fs.existsSync(path.join(bundledOmniverseUiDir, "index.html"))
     ? bundledOmniverseUiDir
     : workspaceOmniverseUiDir;
-  const aiStudioAssetsDir = path.resolve(__dirname, "../../public/assets/aistudio");
+  const bundledAiStudioAssetsDir = path.resolve(__dirname, "../../public/assets/aistudio");
+  const workspaceAiStudioAssetsDir = path.resolve(__dirname, "../../../public/assets/aistudio");
+  const rootAiStudioAssetsDir = path.resolve(__dirname, "../../../../public/assets/aistudio");
+  const aiStudioAssetsDir = [bundledAiStudioAssetsDir, workspaceAiStudioAssetsDir, rootAiStudioAssetsDir].find((dir) =>
+    fs.existsSync(dir),
+  ) ?? bundledAiStudioAssetsDir;
   const hasOmniverseUi = fs.existsSync(path.join(omniverseUiDir, "index.html"));
   const primaryStaticDir = hasOmniverseUi ? omniverseUiDir : legacyStaticDir;
   const allowedOrigins = parseAllowedOrigins();
@@ -102,6 +112,7 @@ export const createServer = (params: CreateServerOptions) => {
     }
 
     const isApiRoute = rawPathOnly.startsWith("/api/");
+    const isApprovedIntroVideo = (candidate: string) => (candidate.split("?")[0] || "") === APPROVED_INTRO_VIDEO_PATH;
     let decodedUrl = rawUrl;
     try {
       for (let pass = 0; pass < 4; pass += 1) {
@@ -110,7 +121,7 @@ export const createServer = (params: CreateServerOptions) => {
           next.includes("..") ||
           next.includes("\\") ||
           next.includes("\0") ||
-          (!isApiRoute && BLOCKED_PATH_PATTERN.test(next))
+          (!isApiRoute && !isApprovedIntroVideo(next) && BLOCKED_PATH_PATTERN.test(next))
         ) {
           return reply.status(403).send({ error: "Forbidden" });
         }
@@ -131,15 +142,48 @@ export const createServer = (params: CreateServerOptions) => {
       decodedUrl.includes("..") ||
       decodedUrl.includes("\\") ||
       decodedUrl.includes("\0") ||
-      (!isApiRoute && BLOCKED_PATH_PATTERN.test(decodedUrl))
+      (!isApiRoute && !isApprovedIntroVideo(decodedUrl) && BLOCKED_PATH_PATTERN.test(decodedUrl))
     ) {
       return reply.status(403).send({ error: "Forbidden" });
     }
 
-    // Restrict /assets/aistudio/ strictly to explicitly approved static image extensions
+    // Restrict /assets/aistudio/ strictly to explicitly approved static image extensions + the single official intro video
     const urlPath = decodedUrl.split("?")[0] || "";
-    if (urlPath.startsWith("/assets/aistudio/") && !APPROVED_ASSET_EXT_PATTERN.test(urlPath)) {
+    if (
+      urlPath.startsWith("/assets/aistudio/") &&
+      !APPROVED_ASSET_EXT_PATTERN.test(urlPath) &&
+      urlPath !== APPROVED_INTRO_VIDEO_PATH
+    ) {
       return reply.status(403).send({ error: "Forbidden" });
+    }
+
+    // CSRF defense-in-depth for cookie-authenticated mutating API routes when SameSite=None is used in HTTPS iframes
+    const method = req.method.toUpperCase();
+    if (isApiRoute && (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE")) {
+      const originHeader = Array.isArray(req.headers.origin) ? req.headers.origin[0] : req.headers.origin;
+      const hasSessionCookie = Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
+      if (hasSessionCookie && originHeader) {
+        let originHost = "";
+        try {
+          originHost = new URL(originHeader).host.toLowerCase();
+        } catch {
+          return reply.status(403).send({ ok: false, code: "CSRF_ORIGIN_MISMATCH", error: "Invalid request origin." });
+        }
+        const fwdHostRaw = Array.isArray(req.headers["x-forwarded-host"])
+          ? req.headers["x-forwarded-host"][0]
+          : req.headers["x-forwarded-host"];
+        const fwdHost = fwdHostRaw ? fwdHostRaw.split(",")[0].trim().toLowerCase() : "";
+        const directHost = typeof req.headers.host === "string" ? req.headers.host.trim().toLowerCase() : "";
+        const allowedByHost = (fwdHost && originHost === fwdHost) || (directHost && originHost === directHost);
+        const allowedByCorsList = allowedOrigins.includes(originHeader);
+        if (!allowedByHost && !allowedByCorsList) {
+          return reply.status(403).send({
+            ok: false,
+            code: "CSRF_ORIGIN_MISMATCH",
+            error: "Cross-origin state-changing request rejected.",
+          });
+        }
+      }
     }
   });
 
@@ -193,6 +237,7 @@ export const createServer = (params: CreateServerOptions) => {
   });
 
   fastify.register(fastifyCors, {
+    credentials: true,
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
       if (allowedOrigins.includes(origin)) return cb(null, true);

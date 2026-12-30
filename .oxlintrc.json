@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["app/frontend/**", "app/dist/**", "dist/**", "dts/**", "packages/*/dist/**"],
   "plugins": ["unicorn", "typescript", "oxc"],
   "categories": {},
   "rules": {

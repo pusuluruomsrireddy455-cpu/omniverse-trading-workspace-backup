@@ -1,4 +1,4 @@
-import type { Candle, Instrument, Timeframe } from "../../types.js";
+import type { Candle, Instrument, MarketClass, Timeframe } from "../../types.js";
 import { redactSecrets } from "../quota-and-circuit.js";
 import {
   ProviderFetchError,
@@ -50,7 +50,7 @@ function aggregateCandles(candles: Candle[], bucketMs: number): Candle[] {
 export class AlphaVantageAdapter implements GlobalMarketProviderAdapter {
   readonly id = "alphavantage" as const;
   readonly displayName = "Alpha Vantage";
-  readonly supportedClasses = ["INTL_EQUITIES", "FOREX", "COMMODITIES", "CRYPTO", "NSE_BSE"] as const satisfies never[] extends never ? any : never;
+  readonly supportedClasses: MarketClass[] = ["INTL_EQUITIES", "FOREX", "COMMODITIES", "CRYPTO", "NSE_BSE"];
   readonly requiresApiKey = true;
   readonly requiredEnvVar = "ALPHAVANTAGE_API_KEY";
   private readonly fetchFn: HttpFetchFn;
