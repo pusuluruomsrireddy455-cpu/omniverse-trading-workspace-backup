@@ -370,6 +370,19 @@ export interface BacktestEquityPoint {
   segment: "IN_SAMPLE" | "OUT_OF_SAMPLE";
 }
 
+export interface BacktestDataValidationReport {
+  valid: boolean;
+  totalBars: number;
+  strictlyMonotonic: boolean;
+  duplicateTimestamps: number;
+  ohlcViolations: number;
+  nonPositivePrices: number;
+  negativeVolumes: number;
+  gapCount: number;
+  errors: string[];
+  warnings: string[];
+}
+
 export interface BacktestResult {
   id: string;
   configHash: string;
@@ -398,6 +411,7 @@ export interface BacktestResult {
   inSampleMetrics: BacktestMetrics;
   outOfSampleMetrics: BacktestMetrics;
   sampleAdequacy: "SUFFICIENT_SAMPLE" | "INSUFFICIENT_EVIDENCE";
+  dataValidation?: BacktestDataValidationReport;
   equityCurve: BacktestEquityPoint[];
   trades: BacktestTrade[];
   assumptions: string[];
@@ -602,6 +616,8 @@ export interface PersistedOmniverseState {
   boardroomLiveHistory?: unknown;
   autonomousPipeline?: unknown;
   marketScheduler?: unknown;
+  copyStrategies?: unknown;
+  financialDocuments?: unknown;
 }
 
 export type ValidationStatus =

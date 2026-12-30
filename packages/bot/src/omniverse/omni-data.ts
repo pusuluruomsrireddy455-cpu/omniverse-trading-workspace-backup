@@ -863,11 +863,16 @@ export class OmniDataEngine extends BaseOmniverseEngine {
   ];
   protected readonly outputs = ["Validated Candle[]", "DataProvenance tag", "DataQualityReport"];
 
-  readonly globalRouter = new MultiProviderMarketRouter();
+  readonly globalRouter: MultiProviderMarketRouter;
   private providers: MarketDataProvider[] = [
     new BinancePublicCryptoProvider(),
     new YahooPublicChartProvider(),
   ];
+
+  constructor(options?: { envGetter?: () => NodeJS.ProcessEnv }) {
+    super();
+    this.globalRouter = new MultiProviderMarketRouter({ envGetter: options?.envGetter });
+  }
   private cache = new Map<string, CacheEntry>();
   private inFlight = new Map<string, Promise<MarketSeriesResult>>();
   private cacheTtlMs = 60_000;

@@ -51,18 +51,22 @@ function fmtIsoShort(ts) {
 }
 
 export async function loadBoardroomData(state, api) {
-  const [ov, hist] = await Promise.all([
+  const [ov, hist, agentsRes] = await Promise.all([
     api("/api/omniverse/boardroom/overview"),
     api(
       `/api/omniverse/boardroom/meetings${
         state.boardroomSearch ? `?search=${encodeURIComponent(state.boardroomSearch)}` : ""
       }`,
     ).catch(() => ({ meetings: [] })),
+    api("/api/omniverse/boardroom/agents").catch(() => ({ agents: [], recentRuns: [], aiSynthesis: null })),
   ]);
   state.boardroomOverview = ov;
   state.boardroomMeetings = hist?.meetings || [];
   state.boardroomTasks = ov?.tasks || [];
   state.boardroomSchedules = ov?.schedules || [];
+  state.boardroomAgents = agentsRes?.agents || ov?.agents || [];
+  state.boardroomAgentRuns = agentsRes?.recentRuns || [];
+  state.boardroomAiSynthesis = agentsRes?.aiSynthesis || null;
   if (state.activeBoardroomMeetingId) {
     const found = state.boardroomMeetings.find((m) => m.id === state.activeBoardroomMeetingId);
     state.activeBoardroomMeeting = found || ov?.activeMeeting || null;
@@ -141,21 +145,37 @@ export function renderBoardroomView(state) {
                <span><strong>ADMIN:</strong> ${esc(active.initiatedBy)}</span>
                <span><strong>STARTED:</strong> <span class="mono">${fmtIsoShort(active.startedAt)}</span></span>
                ${active.endedAt ? `<span><strong>ENDED:</strong> <span class="mono">${fmtIsoShort(active.endedAt)}</span></span>` : ""}
+               ${
+                 active.orchestration
+                   ? `<span><strong>ATTENDANCE:</strong> <span class="badge ${active.orchestration.failedCount === 0 && active.orchestration.timedOutCount === 0 ? "emerald" : "amber"}">${active.orchestration.completedCount}/${active.orchestration.totalInvited} COMPLETED · ${active.orchestration.timedOutCount} TIMEOUT · ${active.orchestration.failedCount} FAIL (${active.orchestration.totalDurationMs}ms)</span></span>
+                      <span><strong>SYNTHESIS:</strong> <span class="badge ${active.orchestration.aiSynthesis?.mode === "REAL_LLM_SYNTHESIS" ? "emerald" : "cyan"}">${esc(active.orchestration.aiSynthesis?.mode || "DETERMINISTIC_ONLY")}</span></span>`
+                   : ""
+               }
              </div>`
-          : `<div class="muted" style="margin-top:8px;font-size:12px;">No meeting active yet. Click <strong>START MEETING</strong> to convene all eight engine participants with a live briefing.</div>`
+          : `<div class="muted" style="margin-top:8px;font-size:12px;">No meeting active yet. Click <strong>START MEETING</strong> to asynchronously invoke all eight Boardroom agents with real tool execution, timeouts, and attendance tracking.</div>`
       }
     </section>
 
-    <!-- EIGHT ENGINE BOARD MEMBER PANELS -->
+    <!-- EIGHT ENGINE BOARDROOM AGENTS (INDEPENDENT ASYNC ORCHESTRATION & TOOL PERMISSIONS) -->
     <section class="panel" style="margin-bottom:12px;">
       <div class="panel-head">
-        <h2 class="panel-title">Eight Engine Board Members (Live Deterministic Reports)</h2>
-        <span class="muted" style="font-size:11px;">${reports.length}/8 participants</span>
+        <div>
+          <h2 class="panel-title">Eight Engine Boardroom Agents (Independent Async Execution &amp; Tool Permissions)</h2>
+          <div class="muted" style="font-size:11px;margin-top:2px;">
+            ${esc(state.boardroomAiSynthesis?.note || "Each agent executes asynchronously with explicit read-only tool permissions, timeout guards, and persistent run history.")}
+          </div>
+        </div>
+        <span class="badge ${state.boardroomAiSynthesis?.configured ? "emerald" : "cyan"}">
+          ${state.boardroomAiSynthesis?.configured ? `AI SYNTHESIS: ${esc(state.boardroomAiSynthesis.provider)}` : "DETERMINISTIC TOOL AGENTS"}
+        </span>
       </div>
       <div class="br-member-grid">
         ${reports
-          .map(
-            (r) => `
+          .map((r) => {
+            const agent = (state.boardroomAgents || []).find((a) => a.engineId === r.engineId);
+            const tools = agent?.allowedTools || [];
+            const stats = agent?.stats || { totalRuns: 0, completedRuns: 0, timedOutRuns: 0, failedRuns: 0, lastStatus: "IDLE", avgDurationMs: null };
+            return `
           <article class="br-member-card" data-engine="${esc(r.engineId)}">
             <div class="br-member-head">
               <div>
@@ -166,21 +186,72 @@ export function renderBoardroomView(state) {
             </div>
             <div class="br-member-role">${esc(r.roleTitle)}</div>
             <div class="br-member-summary">${esc(r.summary)}</div>
+            <div class="muted mono" style="font-size:10px;margin:6px 0 4px;">
+              Tools: ${esc(tools.join(", ") || "build_engine_report")}
+            </div>
             <div class="br-member-metrics mono">
-              <span>${r.invocationCount} calls</span>
-              <span>${r.errorCount} errs</span>
-              <span>${Number(r.latencyAvgMs || 0).toFixed(1)} ms</span>
+              <span>Runs: ${stats.completedRuns}/${stats.totalRuns}</span>
+              <span>Last: ${esc(stats.lastStatus)}</span>
+              <span>${stats.avgDurationMs != null ? `${stats.avgDurationMs}ms` : `${Number(r.latencyAvgMs || 0).toFixed(1)}ms`}</span>
+            </div>
+            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" data-br-run-agent="${esc(r.engineId)}">Run Agent</button>
+              <span class="muted mono" style="font-size:10px;">Timeout: ${agent?.defaultTimeoutMs || 4000}ms</span>
             </div>
             ${
               r.blockersOrLimitations?.length
                 ? `<div class="br-member-warn">⚠ ${esc(r.blockersOrLimitations[0])}</div>`
                 : ""
             }
-          </article>`,
-          )
+          </article>`;
+          })
           .join("")}
       </div>
     </section>
+
+    <!-- PERSISTENT AGENT EXECUTION HISTORY -->
+    ${
+      (state.boardroomAgentRuns || []).length > 0
+        ? `<section class="panel" style="margin-bottom:12px;">
+            <div class="panel-head">
+              <h2 class="panel-title">Persistent Agent Execution History (Real Backend Runs)</h2>
+              <span class="muted" style="font-size:11px;">${state.boardroomAgentRuns.length} most recent run(s)</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Run ID</th>
+                    <th>Agent</th>
+                    <th>Status</th>
+                    <th>Duration</th>
+                    <th>Tools</th>
+                    <th>Output / Error</th>
+                    <th>Completed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.boardroomAgentRuns
+                    .slice(0, 12)
+                    .map(
+                      (run) => `
+                    <tr>
+                      <td class="mono muted" style="font-size:10.5px;">${esc(run.runId)}</td>
+                      <td><strong>${esc(run.code)}</strong> ${esc(run.name)}</td>
+                      <td><span class="badge ${statusPillClass(run.status)}">${esc(run.status)}</span></td>
+                      <td class="mono">${run.durationMs}ms</td>
+                      <td class="mono">${(run.toolsInvoked || []).length}</td>
+                      <td style="font-size:11px;">${esc((run.error || run.outputSummary || "—").slice(0, 160))}</td>
+                      <td class="mono muted" style="font-size:10.5px;">${esc(fmtIsoShort(run.completedAt))}</td>
+                    </tr>`,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </section>`
+        : ""
+    }
 
     <div class="br-two-col">
       <!-- LIVE DISCUSSION TIMELINE & Q&A -->
@@ -637,6 +708,30 @@ export function bindBoardroomEvents(state, api, toast, rerender, reload) {
         await reload();
       } catch (err) {
         toast(err.message, "error");
+      }
+    }),
+  );
+
+  document.querySelectorAll("[data-br-run-agent]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const engineId = btn.dataset.brRunAgent;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Running…";
+      try {
+        const res = await api(`/api/omniverse/boardroom/agents/${encodeURIComponent(engineId)}/run`, {
+          method: "POST",
+          body: JSON.stringify({ prompt: "On-demand independent agent diagnostic and audit." }),
+        });
+        toast(
+          `${engineId}: ${res?.run?.status || "DONE"} (${res?.run?.durationMs ?? 0}ms, ${(res?.run?.toolsInvoked || []).length} tools)`,
+          res?.ok ? "success" : "error",
+        );
+        await reload();
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = orig;
       }
     }),
   );

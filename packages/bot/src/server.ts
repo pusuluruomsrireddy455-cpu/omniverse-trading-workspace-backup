@@ -15,8 +15,10 @@ import { registerPipelineAndReportRoutes } from "./omniverse/pipeline-routes.js"
 import { registerSchedulerAndAlertRoutes } from "./omniverse/scheduler-routes.js";
 import { registerTradingModeRoutes } from "./omniverse/trading-mode/routes.js";
 import { registerBrokerVaultRoutes } from "./omniverse/vault/routes.js";
+import { registerIntegrationCentreRoutes } from "./omniverse/integrations/routes.js";
 import { registerBoardroomLiveRoutes } from "./omniverse/boardroom/live-routes.js";
 import { registerGlobalMarketRoutes } from "./omniverse/global/routes.js";
+import { registerCopyStrategyRoutes } from "./omniverse/copy-strategy-routes.js";
 import { registerOmniverseV1Routes } from "./omniverse/products/routes.js";
 import { getCorrelationId } from "./omniverse/products/product-registry.js";
 import { getHealthMonitor } from "./omniverse/ops/health-monitor.js";
@@ -293,11 +295,17 @@ export const createServer = (params: CreateServerOptions) => {
   // Register dedicated encrypted Broker API Vault routes
   registerBrokerVaultRoutes(fastify, adminAuth);
 
+  // Register unified 5-category API Management Centre routes (AI, Market Data, Broker, News, Notification)
+  registerIntegrationCentreRoutes(fastify, adminAuth);
+
   // Register WebRTC Boardroom Live signalling & conference routes
   registerBoardroomLiveRoutes(fastify, adminAuth);
 
   // Register Global Multi-Provider Market Intelligence, FX, Commodities & API Quota Monitor routes
   registerGlobalMarketRoutes(fastify, adminAuth);
+
+  // Register Copy Strategy Centre (PAPER_SIGNAL_COPY_ONLY + OMNI GUARD enforced) routes
+  registerCopyStrategyRoutes(fastify, adminAuth);
 
   // Register versioned Stage G fintech product APIs and Stage H operational APIs
   registerOmniverseV1Routes(fastify, adminAuth);

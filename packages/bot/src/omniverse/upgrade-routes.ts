@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AdminAuthenticator } from "../auth.js";
 import type { BrokerId } from "./brokers/types.js";
+import { evaluateIndianBrokerCompliance, inspectBrokerAccountReadOnly } from "./brokers/compliance.js";
 import { convertToInr, formatInr } from "./currency.js";
 import {
   estimateIndianEquityCharges,
@@ -272,6 +273,26 @@ export function registerOmniverseUpgradeRoutes(fastify: FastifyInstance, adminAu
       return reply.status(400).send({ ok: false, code: "UNKNOWN_BROKER", error: `Unsupported broker: ${brokerId}` });
     }
     return registry.brokers.revoke(brokerId);
+  });
+
+  // Indian SEBI Retail Algo Trading (Feb 2025 Circular) compliance gate report
+  fastify.get("/api/omniverse/brokers/compliance", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    return {
+      ok: true,
+      compliance: evaluateIndianBrokerCompliance(registry),
+    };
+  });
+
+  // Honest read-only broker account/order/position reconciliation (returns 409 when disconnected — never fabricates)
+  fastify.get("/api/omniverse/brokers/:id/account", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const brokerId = String((req.params as { id?: string }).id || "").toUpperCase() as BrokerId;
+    if (!VALID_BROKERS.includes(brokerId)) {
+      return reply.status(400).send({ ok: false, code: "UNKNOWN_BROKER", error: `Unsupported broker: ${brokerId}` });
+    }
+    const result = await inspectBrokerAccountReadOnly(registry, brokerId);
+    return reply.status(result.statusCode).send(result);
   });
 
   // =========================================================================

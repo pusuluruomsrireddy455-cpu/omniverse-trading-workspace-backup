@@ -3,10 +3,12 @@ import { BaseOmniverseEngine } from "./engine-base.js";
 import type { OmniQuantEngine } from "./omni-quant.js";
 import type {
   BacktestConfig,
+  BacktestDataValidationReport,
   BacktestEquityPoint,
   BacktestMetrics,
   BacktestResult,
   BacktestTrade,
+  Candle,
   Timeframe,
 } from "./types.js";
 
@@ -17,6 +19,122 @@ const BARS_PER_YEAR: Record<Timeframe, number> = {
   "4h": 2_190,
   "1d": 252,
 };
+
+const TIMEFRAME_EXPECTED_MS: Record<Timeframe, number> = {
+  "5m": 5 * 60_000,
+  "15m": 15 * 60_000,
+  "1h": 60 * 60_000,
+  "4h": 4 * 60 * 60_000,
+  "1d": 24 * 60 * 60_000,
+};
+
+/**
+ * Validates historical OHLCV candle integrity before backtesting:
+ * - Strict monotonically increasing timestamps (no out-of-order or duplicate bars)
+ * - Finite positive open/high/low/close prices
+ * - Consistent OHLC bounds (low <= open,close <= high)
+ * - Non-negative finite volume
+ * - Flags multi-bar timestamp gaps transparently
+ */
+export function validateHistoricalCandles(
+  candles: Candle[],
+  timeframe: Timeframe,
+): BacktestDataValidationReport {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (!Array.isArray(candles) || candles.length === 0) {
+    return {
+      valid: false,
+      totalBars: 0,
+      strictlyMonotonic: false,
+      duplicateTimestamps: 0,
+      ohlcViolations: 0,
+      nonPositivePrices: 0,
+      negativeVolumes: 0,
+      gapCount: 0,
+      errors: ["Historical candle array is empty."],
+      warnings: [],
+    };
+  }
+
+  let strictlyMonotonic = true;
+  let duplicateTimestamps = 0;
+  let ohlcViolations = 0;
+  let nonPositivePrices = 0;
+  let negativeVolumes = 0;
+  let gapCount = 0;
+  const expectedStepMs = TIMEFRAME_EXPECTED_MS[timeframe] ?? 60 * 60_000;
+
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    if (
+      !c ||
+      !Number.isFinite(c.timestamp) ||
+      c.timestamp <= 0 ||
+      !Number.isFinite(c.open) ||
+      !Number.isFinite(c.high) ||
+      !Number.isFinite(c.low) ||
+      !Number.isFinite(c.close) ||
+      c.open <= 0 ||
+      c.high <= 0 ||
+      c.low <= 0 ||
+      c.close <= 0
+    ) {
+      nonPositivePrices += 1;
+      continue;
+    }
+    if (!Number.isFinite(c.volume) || c.volume < 0) {
+      negativeVolumes += 1;
+    }
+    if (c.low > c.high || c.low > c.open || c.low > c.close || c.high < c.open || c.high < c.close) {
+      ohlcViolations += 1;
+    }
+    if (i > 0) {
+      const prevTs = candles[i - 1].timestamp;
+      if (c.timestamp === prevTs) {
+        duplicateTimestamps += 1;
+        strictlyMonotonic = false;
+      } else if (c.timestamp < prevTs) {
+        strictlyMonotonic = false;
+      } else if (c.timestamp - prevTs > expectedStepMs * 4) {
+        gapCount += 1;
+      }
+    }
+  }
+
+  if (nonPositivePrices > 0) {
+    errors.push(`Detected ${nonPositivePrices} bar(s) with non-finite or non-positive OHLC/timestamp values.`);
+  }
+  if (ohlcViolations > 0) {
+    errors.push(`Detected ${ohlcViolations} bar(s) with OHLC bound inversions (low > open/close or high < open/close).`);
+  }
+  if (negativeVolumes > 0) {
+    errors.push(`Detected ${negativeVolumes} bar(s) with invalid or negative volume.`);
+  }
+  if (!strictlyMonotonic) {
+    errors.push(
+      duplicateTimestamps > 0
+        ? `Historical timestamps are not strictly increasing (${duplicateTimestamps} duplicate timestamp(s)).`
+        : "Historical timestamps are out of chronological order (potential look-ahead corruption).",
+    );
+  }
+  if (gapCount > 0) {
+    warnings.push(`Detected ${gapCount} multi-bar timestamp gap(s) (normal for equity market closures/weekends).`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    totalBars: candles.length,
+    strictlyMonotonic,
+    duplicateTimestamps,
+    ohlcViolations,
+    nonPositivePrices,
+    negativeVolumes,
+    gapCount,
+    errors,
+    warnings,
+  };
+}
 
 function computeMetrics(
   equityPoints: BacktestEquityPoint[],
@@ -182,6 +300,13 @@ export class OmniBacktestEngine extends BaseOmniverseEngine {
     if (!Array.isArray(candles) || candles.length < 30) {
       this.recordError("INSUFFICIENT_DATA", new Error("Need at least 30 candles to run backtest"), false);
       throw new Error("Minimum 30 validated candles required for backtesting.");
+    }
+
+    const dataValidation = validateHistoricalCandles(candles, config.timeframe);
+    if (!dataValidation.valid) {
+      const reason = `Historical candle integrity validation failed: ${dataValidation.errors.join(" ")}`;
+      this.recordError("INVALID_HISTORICAL_DATA", new Error(reason), false);
+      throw new Error(reason);
     }
 
     const def = this.quant.getStrategy(config.strategyId);
@@ -453,6 +578,7 @@ export class OmniBacktestEngine extends BaseOmniverseEngine {
         config.timeframe,
       ),
       sampleAdequacy,
+      dataValidation,
       equityCurve,
       trades,
       assumptions: [

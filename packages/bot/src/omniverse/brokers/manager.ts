@@ -27,12 +27,18 @@ interface RuntimeBrokerState {
 export class BrokerConnectionManager {
   private readonly adapters = new Map<BrokerId, BrokerAdapter>();
   private readonly vault: BrokerTokenVault;
-  private readonly env: NodeJS.ProcessEnv;
+  private readonly envGetter: () => NodeJS.ProcessEnv;
   private readonly states = new Map<BrokerId, RuntimeBrokerState>();
   private readonly pendingOAuthStates = new Map<string, { brokerId: BrokerId; expiresAt: number }>();
 
-  constructor(options?: { env?: NodeJS.ProcessEnv; vault?: BrokerTokenVault; adapters?: BrokerAdapter[] }) {
-    this.env = options?.env ?? process.env;
+  constructor(options?: {
+    env?: NodeJS.ProcessEnv;
+    envGetter?: () => NodeJS.ProcessEnv;
+    vault?: BrokerTokenVault;
+    adapters?: BrokerAdapter[];
+  }) {
+    const fallbackEnv = options?.env ?? process.env;
+    this.envGetter = options?.envGetter ?? (() => fallbackEnv);
     this.vault = options?.vault ?? new BrokerTokenVault();
     const list = options?.adapters ?? [new ZerodhaKiteAdapter(), new UpstoxAdapter(), new DhanAdapter()];
     for (const adapter of list) {
@@ -44,6 +50,14 @@ export class BrokerConnectionManager {
         diagnostics: [],
       });
     }
+  }
+
+  getRuntimeEnv(): NodeJS.ProcessEnv {
+    return this.envGetter();
+  }
+
+  getActiveToken(brokerId: BrokerId) {
+    return this.vault.get(brokerId);
   }
 
   private pushDiag(brokerId: BrokerId, level: BrokerDiagnosticEvent["level"], code: string, message: string) {
@@ -71,7 +85,7 @@ export class BrokerConnectionManager {
     const adapter = this.adapters.get(brokerId);
     if (!adapter) return null;
     const st = this.states.get(brokerId)!;
-    const cfg = adapter.isConfigured(this.env);
+    const cfg = adapter.isConfigured(this.envGetter());
     const activeToken = this.vault.get(brokerId);
     const anyToken = this.vault.getRawIncludingExpired(brokerId);
 
@@ -126,7 +140,7 @@ export class BrokerConnectionManager {
     }
 
     const state = crypto.randomBytes(24).toString("hex");
-    const res = adapter.buildAuthorizationUrl(this.env, state);
+    const res = adapter.buildAuthorizationUrl(this.envGetter(), state);
     if (!res.ok || !res.url) {
       this.pushDiag(brokerId, "WARN", "OAUTH_INIT_BLOCKED", res.error || "Missing credentials.");
       return { ok: false, code: "BROKER_NOT_CONFIGURED", error: res.error };
@@ -154,7 +168,7 @@ export class BrokerConnectionManager {
     this.pendingOAuthStates.delete(params.state);
 
     try {
-      const result = await adapter.exchangeAuthorizationCode(this.env, {
+      const result = await adapter.exchangeAuthorizationCode(this.envGetter(), {
         code: params.code,
         requestToken: params.requestToken,
       });
@@ -210,7 +224,7 @@ export class BrokerConnectionManager {
     const existing = this.vault.getRawIncludingExpired(brokerId);
     let message = "No active token present; local state cleared.";
     if (existing && adapter.revokeToken) {
-      const res = await adapter.revokeToken(this.env, existing);
+      const res = await adapter.revokeToken(this.envGetter(), existing);
       message = res.message;
     }
     this.vault.delete(brokerId);
@@ -233,7 +247,7 @@ export class BrokerConnectionManager {
       const st = this.states.get(brokerId)!;
       if (st.permission === "DENIED" || st.permission === "NOT_SUBSCRIBED") continue;
       try {
-        const quote = await adapter.fetchQuote(this.env, token, instrument);
+        const quote = await adapter.fetchQuote(this.envGetter(), token, instrument);
         st.permission = "GRANTED";
         st.lastSuccessfulSync = Date.now();
         st.lastError = null;

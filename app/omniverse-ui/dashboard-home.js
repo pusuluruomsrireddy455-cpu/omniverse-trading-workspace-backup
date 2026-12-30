@@ -313,14 +313,16 @@ export function renderDashboardHome(state) {
     const st = !p
       ? "Standby"
       : !p.configured
-        ? "Key Optional"
+        ? "Key Missing"
         : p.circuitState === "OPEN"
           ? "Degraded"
-          : "Online";
-    const statusCls = st === "Online" ? "up" : st === "Degraded" ? "down" : "dim";
+          : (p.successCount || 0) > 0
+            ? "Online (Verified)"
+            : "Ready (Untested)";
+    const statusCls = st === "Online (Verified)" ? "up" : st === "Degraded" ? "down" : "dim";
     return `<li><span><i class="dh-api-dot ${statusCls}"></i>${nm}</span><b class="${statusCls}">${st}</b></li>`;
   }).join("");
-  const activeSources = providers.filter((p) => p.configured && p.circuitState !== "OPEN").length;
+  const activeSources = providers.filter((p) => p.configured && p.circuitState !== "OPEN" && (p.successCount || 0) > 0).length;
 
   const gainers = D.india
     .filter((i) => i.assetClass === "NSE_BSE" && /\.NS$/.test(i.symbol) && i.price > 0)

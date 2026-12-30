@@ -52,6 +52,19 @@ import {
   renderBoardroomLiveView,
   renderBrokerVaultView,
 } from "./vault-and-live-views.js";
+import {
+  bindIntegrationsEvents,
+  loadIntegrationsData,
+  renderIntegrationsView,
+} from "./integrations-view.js";
+import {
+  bindCopyStrategyEvents,
+  bindFintechEvents,
+  loadCopyStrategyData,
+  loadFintechData,
+  renderCopyStrategyView,
+  renderFintechView,
+} from "./copy-and-fintech-views.js";
 import { closeActiveBoardroomSession } from "./boardroom-meeting.js";
 import {
   bindGlobalMarketsEvents,
@@ -81,7 +94,10 @@ const VIEW_LABELS = {
   watchlist: "Market Watchlist",
   api_monitor: "API Provider Monitor",
   brokers: "Broker Connection Centre",
+  integrations: "API Management Centre",
   vault: "Broker API Vault",
+  copy_strategies: "Copy Strategy Centre",
+  fintech: "Global Financial Technology",
   paper: "Paper Trading",
   portfolio: "INR Portfolio",
   strategies: "Strategy Lab",
@@ -669,6 +685,18 @@ async function loadViewData(view, options = {}) {
   }
   if (view === "alerts") {
     await loadAlertsData(state, api);
+    return;
+  }
+  if (view === "integrations") {
+    await loadIntegrationsData(state, api);
+    return;
+  }
+  if (view === "copy_strategies") {
+    await loadCopyStrategyData(state, api);
+    return;
+  }
+  if (view === "fintech") {
+    await loadFintechData(state, api);
     return;
   }
   if (view === "vault") {
@@ -2433,6 +2461,9 @@ function renderCurrentView() {
   else if (state.view === "automation") root.innerHTML = renderAutomationView(state);
   else if (state.view === "reports") root.innerHTML = renderReportsView(state);
   else if (state.view === "alerts") root.innerHTML = renderAlertsView(state);
+  else if (state.view === "integrations") root.innerHTML = renderIntegrationsView(state);
+  else if (state.view === "copy_strategies") root.innerHTML = renderCopyStrategyView(state);
+  else if (state.view === "fintech") root.innerHTML = renderFintechView(state);
   else if (state.view === "vault") root.innerHTML = renderBrokerVaultView(state);
   else if (state.view === "boardroom_live") root.innerHTML = renderBoardroomLiveView(state);
   else if (state.view === "ops") root.innerHTML = renderOpsView(state);
@@ -2484,6 +2515,42 @@ function renderCurrentView() {
       toast,
       reload: async () => {
         await loadViewData(state.view);
+        renderCurrentView();
+      },
+    });
+  }
+  if (state.view === "integrations") {
+    bindIntegrationsEvents({
+      state,
+      api,
+      toast,
+      rerender: renderCurrentView,
+      reload: async () => {
+        await loadViewData("integrations");
+        renderCurrentView();
+      },
+    });
+  }
+  if (state.view === "copy_strategies") {
+    bindCopyStrategyEvents({
+      state,
+      api,
+      toast,
+      rerender: renderCurrentView,
+      reload: async () => {
+        await loadViewData("copy_strategies");
+        renderCurrentView();
+      },
+    });
+  }
+  if (state.view === "fintech") {
+    bindFintechEvents({
+      state,
+      api,
+      toast,
+      rerender: renderCurrentView,
+      reload: async () => {
+        await loadViewData("fintech");
         renderCurrentView();
       },
     });

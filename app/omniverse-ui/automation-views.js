@@ -337,15 +337,17 @@ export function renderAutomationView(state) {
       <section class="panel cc-section">
         <div class="panel-head">
           <div>
-            <div class="cc-kicker">PERSISTENT BACKEND SCHEDULER · PAPER_TRADING_ONLY=TRUE</div>
-            <h1 class="panel-title" style="font-size:18px;margin-top:2px;">24/7 Automated Market Scanner &amp; Alerts</h1>
+            <div class="cc-kicker">PERSISTENT BACKEND SCHEDULER · PAPER_TRADING_ONLY=TRUE · ${esc(s?.hostingCapability?.deploymentEnvironment || "CONTAINER")}</div>
+            <h1 class="panel-title" style="font-size:18px;margin-top:2px;">Scheduled Market Scanner &amp; Failure Alerts</h1>
           </div>
-          <span class="badge ${statusBadge(status)}" style="font-size:12px;padding:4px 10px;">${esc(status)}</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="badge ${s?.alwaysOnGuaranteed ? "emerald" : "amber"}">${s?.alwaysOnGuaranteed ? "ALWAYS-ON HOST" : "NOT GUARANTEED 24/7"}</span>
+            <span class="badge ${statusBadge(status)}" style="font-size:12px;padding:4px 10px;">${esc(status)}</span>
+          </div>
         </div>
 
-        <div class="notice-box warning" style="margin-bottom:12px;">
-          <strong>Honest 24/7 Hosting Note:</strong> Closing your browser or locking your iPhone does <em>not</em> stop this scanner while the Node.js backend host keeps running.
-          However, GitHub is source control only — for true round-the-clock uptime, run this backend on an always-on server (see <code>docs/HOSTING_24_7_GUIDE.md</code>).
+        <div class="notice-box ${s?.alwaysOnGuaranteed ? "info" : "warning"}" style="margin-bottom:12px;">
+          <strong>Hosting Capability Disclosure:</strong> ${esc(s?.hostingCapability?.honestDisclosure || s?.hostingNote || "Scheduler runs only while this Node.js server process stays online. Deploy to a dedicated always-on VM with ALWAYS_ON_HOST=true for uninterrupted 24/7 scanning.")}
         </div>
 
         <div class="cc-control-grid" style="margin-bottom:12px;">

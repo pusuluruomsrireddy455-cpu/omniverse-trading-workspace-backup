@@ -16,6 +16,7 @@ import {
 import { getAdminConfigSummary, getPublicConfigSummary, loadAndValidateOpsConfig } from "../ops/config.js";
 import { getHealthMonitor } from "../ops/health-monitor.js";
 import { getOpsLogger, type StructuredLogCategory, type StructuredLogLevel } from "../ops/structured-logger.js";
+import { buildLiveSystemAuditReport } from "../ops/system-audit.js";
 import { MarketIntelligenceProductService } from "./market-intelligence-service.js";
 import { PortfolioAnalyticsProductService } from "./portfolio-analytics-service.js";
 import {
@@ -160,6 +161,8 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
     boardroom: registry.boardroom?.exportState(),
     autonomousPipeline: registry.pipeline?.exportState(),
     marketScheduler: registry.scheduler?.exportState(),
+    copyStrategies: registry.copyStrategy?.exportState(),
+    financialDocuments: registry.financialDocs?.exportState(),
   });
 
   // =========================================================================
@@ -647,6 +650,12 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
         if (state.marketScheduler) {
           registry.scheduler.hydrate(state.marketScheduler as Parameters<typeof registry.scheduler.hydrate>[0]);
         }
+        if (state.copyStrategies) {
+          registry.copyStrategy.hydrate(state.copyStrategies as Parameters<typeof registry.copyStrategy.hydrate>[0]);
+        }
+        if (state.financialDocuments) {
+          registry.financialDocs.hydrate(state.financialDocuments as Parameters<typeof registry.financialDocs.hydrate>[0]);
+        }
         if (state.researchNotes) registry.intelligence.hydrateNotes(state.researchNotes);
         if (state.journal) registry.performance.hydrateJournal(state.journal);
         if (state.backtestHistory) registry.backtest.hydrateHistory(state.backtestHistory);
@@ -681,5 +690,52 @@ export function registerOmniverseV1Routes(fastify: FastifyInstance, adminAuth: A
       message: `Restored validated backup ${restored.backupId} (safety snapshot: ${restored.preRestoreSafetyBackupId}).`,
     });
     return restored;
+  });
+
+  // =========================================================================
+  // GLOBAL FINTECH: DETERMINISTIC FINANCIAL DOCUMENT ANALYSIS
+  // =========================================================================
+  fastify.get("/api/v1/products/fintech/documents", async (req, reply) => {
+    const correlationId = getCorrelationId(req);
+    const access = requireProductAccountAccess(adminAuth, req, reply, "PORTFOLIO_ANALYTICS", correlationId);
+    if (!access) return;
+    return {
+      ok: true,
+      reports: registry.financialDocs.listReports(30),
+      generatedAt: Date.now(),
+    };
+  });
+
+  fastify.post("/api/v1/products/fintech/documents/analyze", async (req, reply) => {
+    const correlationId = getCorrelationId(req);
+    const access = requireProductAccountAccess(adminAuth, req, reply, "PORTFOLIO_ANALYTICS", correlationId);
+    if (!access) return;
+    const body = asPlainObject(req.body);
+    const allowedTypes = ["EARNINGS_RELEASE", "ANNUAL_REPORT", "QUARTERLY_FILING", "RESEARCH_NOTE", "OTHER"] as const;
+    const docType =
+      typeof body.documentType === "string" && (allowedTypes as readonly string[]).includes(body.documentType)
+        ? (body.documentType as (typeof allowedTypes)[number])
+        : "OTHER";
+    const result = registry.financialDocs.analyzeDocument({
+      title: String(body.title ?? "Financial Filing Analysis"),
+      ticker: typeof body.ticker === "string" ? body.ticker : null,
+      documentType: docType,
+      content: String(body.content ?? ""),
+    });
+    if (!result.ok) {
+      return sendProductError(reply, 400, "PORTFOLIO_ANALYTICS", "INVALID_DOCUMENT", result.error || "Invalid document", correlationId);
+    }
+    return { ok: true, report: result.report };
+  });
+
+  // Live feature-by-feature honest readiness audit (PASS / FAIL / BLOCKED)
+  fastify.get("/api/omniverse/system/audit", async (req, reply) => {
+    const correlationId = getCorrelationId(req);
+    const access = requireProductAccountAccess(adminAuth, req, reply, "OPS", correlationId);
+    if (!access) return;
+    return {
+      ok: true,
+      audit: buildLiveSystemAuditReport(registry, adminAuth),
+    };
   });
 }

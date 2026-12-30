@@ -32,6 +32,47 @@ export interface UpstoxTradeRecord {
   exchangeTimestamp: string;
 }
 
+export interface UpstoxOrderRecord {
+  orderId: string;
+  exchangeOrderId: string | null;
+  tradingSymbol: string;
+  instrumentToken: string;
+  side: "BUY" | "SELL";
+  orderType: string;
+  product: string;
+  status: string;
+  quantity: number;
+  filledQuantity: number;
+  pendingQuantity: number;
+  priceInr: number;
+  averagePriceInr: number;
+  tag: string | null;
+  statusMessage: string | null;
+  orderTimestamp: string;
+}
+
+export interface UpstoxReconciliationReport {
+  ok: boolean;
+  reconciledAt: number;
+  broker: "UPSTOX";
+  ordersCount: number;
+  openOrdersCount: number;
+  filledOrdersCount: number;
+  tradesCount: number;
+  positionsCount: number;
+  holdingsCount: number;
+  availableMarginInr: number | null;
+  usedMarginInr: number | null;
+  discrepancies: string[];
+  reconciled: boolean;
+  orders: UpstoxOrderRecord[];
+  trades: UpstoxTradeRecord[];
+  positions: BrokerPositionRecord[];
+  holdings: UpstoxHoldingRecord[];
+  margin?: BrokerMarginInfo;
+  errors: string[];
+}
+
 /**
  * Official Upstox API v2 HTTP Execution & Portfolio Client.
  *
@@ -286,6 +327,158 @@ export class UpstoxHttpExecutionClient {
         averagePriceInr: Number(t.average_price ?? 0),
         exchangeTimestamp: String(t.exchange_timestamp ?? ""),
       })),
+    };
+  }
+
+  private mapOrderRow(o: Record<string, unknown>): UpstoxOrderRecord {
+    return {
+      orderId: String(o.order_id ?? ""),
+      exchangeOrderId: o.exchange_order_id ? String(o.exchange_order_id) : null,
+      tradingSymbol: String(o.trading_symbol ?? ""),
+      instrumentToken: String(o.instrument_token ?? ""),
+      side: o.transaction_type === "SELL" ? "SELL" : "BUY",
+      orderType: String(o.order_type ?? ""),
+      product: String(o.product ?? ""),
+      status: String(o.status ?? "UNKNOWN").toUpperCase(),
+      quantity: Number(o.quantity ?? 0),
+      filledQuantity: Number(o.filled_quantity ?? 0),
+      pendingQuantity: Number(o.pending_quantity ?? 0),
+      priceInr: Number(o.price ?? 0),
+      averagePriceInr: Number(o.average_price ?? 0),
+      tag: o.tag ? String(o.tag) : null,
+      statusMessage: o.status_message ? String(o.status_message) : null,
+      orderTimestamp: String(o.order_timestamp ?? ""),
+    };
+  }
+
+  /**
+   * Official Upstox API v2 Order Details endpoint: GET /v2/order/details?order_id=...
+   */
+  async getOrderStatus(brokerOrderId: string): Promise<{ ok: boolean; order?: UpstoxOrderRecord; error?: string }> {
+    if (!this.getAccessToken()) return { ok: false, error: "BROKER_NOT_CONNECTED" };
+    if (!brokerOrderId.trim()) return { ok: false, error: "INVALID_ORDER_ID" };
+    const res = await this.transport(
+      `${UPSTOX_API_V2_BASE}/order/details?order_id=${encodeURIComponent(brokerOrderId.trim())}`,
+      {
+        method: "GET",
+        headers: this.headers(),
+      },
+    );
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: Record<string, unknown> | Array<Record<string, unknown>>;
+      errors?: Array<{ message?: string }>;
+    };
+    const row = Array.isArray(body.data) ? body.data[body.data.length - 1] : body.data;
+    if (!res.ok || !row || typeof row !== "object") {
+      return { ok: false, error: body.errors?.[0]?.message || `HTTP_${res.status}` };
+    }
+    return { ok: true, order: this.mapOrderRow(row) };
+  }
+
+  /**
+   * Official Upstox API v2 Order Book endpoint: GET /v2/order/retrieve-all
+   */
+  async getOrderBook(): Promise<{ ok: boolean; orders: UpstoxOrderRecord[]; error?: string }> {
+    if (!this.getAccessToken()) return { ok: false, orders: [], error: "BROKER_NOT_CONNECTED" };
+    const res = await this.transport(`${UPSTOX_API_V2_BASE}/order/retrieve-all`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    const body = (await res.json().catch(() => ({}))) as { data?: Array<Record<string, unknown>> };
+    if (!res.ok || !Array.isArray(body.data)) return { ok: false, orders: [], error: `HTTP_${res.status}` };
+    return { ok: true, orders: body.data.map((o) => this.mapOrderRow(o)) };
+  }
+
+  /**
+   * Reconciles live broker orders, day trades, short-term positions, holdings, and funds & margin
+   * against official Upstox API v2 endpoints. Never fabricates data when disconnected or failing.
+   */
+  async reconcileOrdersAndPositions(): Promise<UpstoxReconciliationReport> {
+    const reconciledAt = Date.now();
+    if (!this.getAccessToken()) {
+      return {
+        ok: false,
+        reconciledAt,
+        broker: "UPSTOX",
+        ordersCount: 0,
+        openOrdersCount: 0,
+        filledOrdersCount: 0,
+        tradesCount: 0,
+        positionsCount: 0,
+        holdingsCount: 0,
+        availableMarginInr: null,
+        usedMarginInr: null,
+        discrepancies: [],
+        reconciled: false,
+        orders: [],
+        trades: [],
+        positions: [],
+        holdings: [],
+        errors: ["BROKER_NOT_CONNECTED: Upstox OAuth access token is missing or expired."],
+      };
+    }
+
+    const [ordersRes, tradesRes, positionsRes, holdingsRes, fundsRes] = await Promise.all([
+      this.getOrderBook(),
+      this.getDayTrades(),
+      this.getPositions(),
+      this.getHoldings(),
+      this.getFundsAndMargin(),
+    ]);
+
+    const errors: string[] = [];
+    if (!ordersRes.ok) errors.push(`order_book: ${ordersRes.error || "failed"}`);
+    if (!tradesRes.ok) errors.push(`day_trades: ${tradesRes.error || "failed"}`);
+    if (!positionsRes.ok) errors.push(`positions: ${positionsRes.error || "failed"}`);
+    if (!holdingsRes.ok) errors.push(`holdings: ${holdingsRes.error || "failed"}`);
+    if (!fundsRes.ok) errors.push(`funds_margin: ${fundsRes.error || "failed"}`);
+
+    // Cross-check filled order quantities against executed trade book quantities per orderId
+    const discrepancies: string[] = [];
+    if (ordersRes.ok && tradesRes.ok) {
+      const tradedQtyByOrder = new Map<string, number>();
+      for (const tr of tradesRes.trades) {
+        tradedQtyByOrder.set(tr.orderId, (tradedQtyByOrder.get(tr.orderId) ?? 0) + tr.quantity);
+      }
+      for (const ord of ordersRes.orders) {
+        if (ord.filledQuantity > 0) {
+          const tradeQty = tradedQtyByOrder.get(ord.orderId) ?? 0;
+          if (Math.abs(ord.filledQuantity - tradeQty) > 0.0001) {
+            discrepancies.push(
+              `Order ${ord.orderId} (${ord.tradingSymbol}): filled_quantity=${ord.filledQuantity} vs day trades sum=${tradeQty}.`,
+            );
+          }
+        }
+      }
+    }
+
+    const openOrdersCount = ordersRes.orders.filter(
+      (o) => o.status === "OPEN" || o.status === "PENDING" || o.status === "TRIGGER PENDING",
+    ).length;
+    const filledOrdersCount = ordersRes.orders.filter(
+      (o) => o.status === "COMPLETE" || o.status === "FILLED" || o.filledQuantity > 0,
+    ).length;
+
+    return {
+      ok: errors.length === 0,
+      reconciledAt,
+      broker: "UPSTOX",
+      ordersCount: ordersRes.orders.length,
+      openOrdersCount,
+      filledOrdersCount,
+      tradesCount: tradesRes.trades.length,
+      positionsCount: positionsRes.positions.length,
+      holdingsCount: holdingsRes.holdings.length,
+      availableMarginInr: fundsRes.margin?.availableMarginInr ?? null,
+      usedMarginInr: fundsRes.margin?.usedMarginInr ?? null,
+      discrepancies,
+      reconciled: errors.length === 0 && discrepancies.length === 0,
+      orders: ordersRes.orders,
+      trades: tradesRes.trades,
+      positions: positionsRes.positions,
+      holdings: holdingsRes.holdings,
+      margin: fundsRes.margin,
+      errors,
     };
   }
 }

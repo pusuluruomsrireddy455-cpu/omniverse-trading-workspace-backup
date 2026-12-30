@@ -42,16 +42,18 @@ export class MultiProviderMarketRouter {
     coordinator?: ZeroCostApiCoordinator;
     store?: MarketIntelligenceStore;
     adapters?: GlobalMarketProviderAdapter[];
+    envGetter?: () => NodeJS.ProcessEnv;
   }) {
     this.coordinator = opts?.coordinator ?? new ZeroCostApiCoordinator();
     this.store = opts?.store ?? new MarketIntelligenceStore();
     this.upstoxAdapter = new UpstoxBoundaryAdapter();
+    const envGetter = opts?.envGetter ?? (() => process.env);
 
     const list = opts?.adapters ?? [
-      new AlphaVantageAdapter(),
-      new TwelveDataAdapter(),
+      new AlphaVantageAdapter({ envGetter }),
+      new TwelveDataAdapter({ envGetter }),
       new BinancePublicAdapter(),
-      new CoinGeckoAdapter(),
+      new CoinGeckoAdapter({ envGetter }),
       new YahooFinanceAdapter(),
       this.upstoxAdapter,
     ];

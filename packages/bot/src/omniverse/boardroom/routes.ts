@@ -125,11 +125,65 @@ export function registerBoardroomRoutes(fastify: FastifyInstance, adminAuth: Adm
       singleTenantMode: true,
       context: ctx,
       engineReports: reports,
+      agents: registry.boardroom.listAgents(),
+      aiProviderConfigured: Boolean(registry.integrations.getConfiguredAiProvider()),
+      aiProviderName: registry.integrations.getConfiguredAiProvider()?.provider ?? null,
       activeMeeting: meetings.find((m) => m.status === "ACTIVE") ?? null,
       meetingCount: meetings.length,
       tasks: registry.boardroom.listTasks(),
       schedules: registry.boardroom.listSchedules(),
     };
+  });
+
+  // Real AI Boardroom agent registry (roles, tool permissions, real execution metrics)
+  fastify.get("/api/omniverse/boardroom/agents", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const aiCfg = registry.integrations.getConfiguredAiProvider();
+    return {
+      ok: true,
+      agents: registry.boardroom.listAgents(),
+      aiSynthesis: {
+        configured: Boolean(aiCfg),
+        provider: aiCfg?.provider ?? null,
+        model: aiCfg?.model ?? null,
+        note: aiCfg
+          ? `Real ${aiCfg.provider} synthesis enabled using server-side key from API Management Centre.`
+          : "No AI key configured; Boardroom runs real asynchronous deterministic tool agents without fabricating LLM output.",
+      },
+      recentRuns: registry.boardroom.getAgentHistory(undefined, 25),
+    };
+  });
+
+  // Persistent task execution history for a specific agent (E1..E8)
+  fastify.get("/api/omniverse/boardroom/agents/:engineId/history", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const engineId = String((req.params as { engineId?: string }).engineId ?? "").toUpperCase() as EngineId;
+    if (!ALL_BOARDROOM_ENGINES.includes(engineId)) {
+      return reply.status(400).send({ ok: false, error: `Unsupported agent engineId: ${engineId}` });
+    }
+    const q = asObj(req.query);
+    const limit = Number.isFinite(Number(q.limit)) ? Number(q.limit) : 40;
+    return {
+      ok: true,
+      engineId,
+      history: registry.boardroom.getAgentHistory(engineId, limit),
+    };
+  });
+
+  // Independently invoke a single Boardroom agent with timeout and tool-permission enforcement
+  fastify.post("/api/omniverse/boardroom/agents/:engineId/run", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const engineId = String((req.params as { engineId?: string }).engineId ?? "").toUpperCase() as EngineId;
+    if (!ALL_BOARDROOM_ENGINES.includes(engineId)) {
+      return reply.status(400).send({ ok: false, error: `Unsupported agent engineId: ${engineId}` });
+    }
+    const body = asObj(req.body);
+    const ctx = await buildLiveContext(adminAuth);
+    const run = await registry.boardroom.invokeAgent(engineId, registry, ctx, {
+      prompt: typeof body.prompt === "string" ? body.prompt : undefined,
+      timeoutMs: Number.isFinite(Number(body.timeoutMs)) ? Number(body.timeoutMs) : undefined,
+    });
+    return { ok: run.status === "COMPLETED", run };
   });
 
   // Searchable meeting history (protected)
@@ -151,23 +205,24 @@ export function registerBoardroomRoutes(fastify: FastifyInstance, adminAuth: Adm
     return { ok: true, meeting };
   });
 
-  // Start instant on-demand meeting
+  // Start instant on-demand meeting with real async multi-agent orchestration
   fastify.post("/api/omniverse/boardroom/meetings/start", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
     const body = asObj(req.body);
     const ctx = await buildLiveContext(adminAuth);
-    const meeting = registry.boardroom.startMeeting(registry, ctx, {
+    const meeting = await registry.boardroom.startMeetingOrchestrated(registry, ctx, {
       title: typeof body.title === "string" ? body.title : undefined,
       agenda: Array.isArray(body.agenda) ? body.agenda.map(String) : undefined,
       participants: Array.isArray(body.participants)
         ? (body.participants.filter((p) => typeof p === "string") as EngineId[])
         : undefined,
       initiatedBy: typeof body.initiatedBy === "string" ? body.initiatedBy : "Administrator",
+      timeoutMs: Number.isFinite(Number(body.timeoutMs)) ? Number(body.timeoutMs) : undefined,
     });
     return reply.status(201).send({ ok: true, meeting });
   });
 
-  // Ask the boardroom a question grounded in live backend state
+  // Ask the boardroom a question grounded in real async agent execution
   fastify.post("/api/omniverse/boardroom/meetings/:id/ask", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;
     const id = String((req.params as { id?: string }).id ?? "");
@@ -177,7 +232,10 @@ export function registerBoardroomRoutes(fastify: FastifyInstance, adminAuth: Adm
       ? (body.targetEngines.filter((e) => typeof e === "string") as EngineId[])
       : undefined;
     const ctx = await buildLiveContext(adminAuth);
-    const result = registry.boardroom.askQuestion(id, question, registry, ctx, targetEngines);
+    const result = await registry.boardroom.askQuestionOrchestrated(id, question, registry, ctx, {
+      targetEngines,
+      timeoutMs: Number.isFinite(Number(body.timeoutMs)) ? Number(body.timeoutMs) : undefined,
+    });
     if (!result.ok) return reply.status(400).send(result);
     return result;
   });

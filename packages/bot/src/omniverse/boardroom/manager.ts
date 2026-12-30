@@ -3,7 +3,15 @@ import type { OmniverseRegistry } from "../registry.js";
 import type { EngineId } from "../types.js";
 import { ALL_BOARDROOM_ENGINES, buildEngineBoardReport } from "./engine-adapters.js";
 import { formatInr, redactSecrets } from "./helpers.js";
+import {
+  listBoardroomAgentSpecs,
+  orchestrateBoardroomAgents,
+  runBoardroomAgent,
+  type CustomAgentExecutionHook,
+  type OrchestratorFetchFn,
+} from "./orchestrator.js";
 import type {
+  BoardroomAgentTaskRun,
   BoardroomContextSnapshot,
   BoardroomEvidence,
   BoardroomMeeting,
@@ -139,6 +147,7 @@ export class BoardroomManager {
   private meetings: BoardroomMeeting[] = [];
   private tasks: BoardroomTask[] = [];
   private schedules: BoardroomSchedule[] = [];
+  private agentRuns: BoardroomAgentTaskRun[] = [];
 
   constructor(private onStateChange?: () => void) {}
 
@@ -147,6 +156,7 @@ export class BoardroomManager {
       meetings: this.meetings.slice(0, 50),
       tasks: this.tasks.slice(0, 150),
       schedules: this.schedules.slice(0, 30),
+      agentRuns: this.agentRuns.slice(0, 200),
     };
   }
 
@@ -155,10 +165,74 @@ export class BoardroomManager {
     if (Array.isArray(saved.meetings)) this.meetings = saved.meetings.slice(0, 50);
     if (Array.isArray(saved.tasks)) this.tasks = saved.tasks.slice(0, 150);
     if (Array.isArray(saved.schedules)) this.schedules = saved.schedules.slice(0, 30);
+    if (Array.isArray(saved.agentRuns)) this.agentRuns = saved.agentRuns.slice(0, 200);
   }
 
   private persist() {
     this.onStateChange?.();
+  }
+
+  private recordAgentRuns(runs: BoardroomAgentTaskRun[]) {
+    for (let i = runs.length - 1; i >= 0; i -= 1) {
+      this.agentRuns.unshift(runs[i]);
+    }
+    if (this.agentRuns.length > 200) this.agentRuns.length = 200;
+  }
+
+  listAgents() {
+    return listBoardroomAgentSpecs().map((spec) => {
+      const runs = this.agentRuns.filter((r) => r.engineId === spec.engineId);
+      const completed = runs.filter((r) => r.status === "COMPLETED").length;
+      const timedOut = runs.filter((r) => r.status === "TIMED_OUT").length;
+      const failed = runs.filter((r) => r.status === "FAILED").length;
+      const avgDurationMs =
+        runs.length > 0 ? Math.round(runs.reduce((acc, r) => acc + r.durationMs, 0) / runs.length) : null;
+      const latest = runs[0] ?? null;
+      return {
+        ...spec,
+        stats: {
+          totalRuns: runs.length,
+          completedRuns: completed,
+          timedOutRuns: timedOut,
+          failedRuns: failed,
+          avgDurationMs,
+          lastRunAt: latest?.completedAt ?? null,
+          lastStatus: latest?.status ?? "IDLE",
+          lastError: latest?.error ?? null,
+        },
+      };
+    });
+  }
+
+  getAgentHistory(engineId?: EngineId, limit = 40): BoardroomAgentTaskRun[] {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const list = engineId ? this.agentRuns.filter((r) => r.engineId === engineId) : this.agentRuns;
+    return list.slice(0, safeLimit);
+  }
+
+  async invokeAgent(
+    engineId: EngineId,
+    registry: OmniverseRegistry,
+    ctx: BoardroomContextSnapshot,
+    options?: {
+      prompt?: string;
+      meetingId?: string | null;
+      timeoutMs?: number;
+      customExecutor?: CustomAgentExecutionHook;
+    },
+  ): Promise<BoardroomAgentTaskRun> {
+    const run = await runBoardroomAgent({
+      engineId,
+      registry,
+      ctx,
+      prompt: options?.prompt || "Independent agent diagnostic and operational check.",
+      meetingId: options?.meetingId ?? null,
+      timeoutMs: options?.timeoutMs,
+      customExecutor: options?.customExecutor,
+    });
+    this.recordAgentRuns([run]);
+    this.persist();
+    return run;
   }
 
   listMeetings(search?: string): BoardroomMeeting[] {
@@ -426,6 +500,273 @@ export class BoardroomManager {
 
     this.persist();
     return { ok: true, meeting };
+  }
+
+  /**
+   * Real asynchronous Boardroom meeting orchestration: independently invokes every invited agent
+   * with explicit tool permissions, per-agent timeouts, failure capture, persistent run history,
+   * and optional live LLM synthesis when an AI key is configured in API Management Centre.
+   */
+  async startMeetingOrchestrated(
+    registry: OmniverseRegistry,
+    ctx: BoardroomContextSnapshot,
+    options?: {
+      title?: string;
+      agenda?: string[];
+      participants?: EngineId[];
+      initiatedBy?: string;
+      timeoutMs?: number;
+      customExecutor?: CustomAgentExecutionHook;
+      aiFetchFn?: OrchestratorFetchFn;
+    },
+  ): Promise<BoardroomMeeting> {
+    const participants =
+      Array.isArray(options?.participants) && options!.participants.length > 0
+        ? options!.participants.filter((p) => ALL_BOARDROOM_ENGINES.includes(p))
+        : [...ALL_BOARDROOM_ENGINES];
+    const invited = participants.length > 0 ? participants : [...ALL_BOARDROOM_ENGINES];
+    const meetingId = `MTG-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${crypto
+      .randomBytes(3)
+      .toString("hex")
+      .toUpperCase()}`;
+    const title = redactSecrets(options?.title?.trim() || "On-Demand Operational & Readiness Boardroom");
+
+    const { summary: orchestration, aiSynthesisText } = await orchestrateBoardroomAgents({
+      participants: invited,
+      registry,
+      ctx,
+      prompt: title,
+      meetingId,
+      timeoutMs: options?.timeoutMs,
+      customExecutor: options?.customExecutor,
+      aiFetchFn: options?.aiFetchFn,
+    });
+
+    this.recordAgentRuns(orchestration.agentRuns);
+
+    // Only agents that genuinely COMPLETED contribute reports — never fabricate attendance for failed/timed-out agents
+    const memberReports: BoardroomMemberReport[] = orchestration.agentRuns
+      .filter((r): r is BoardroomAgentTaskRun & { report: BoardroomMemberReport } => r.status === "COMPLETED" && Boolean(r.report))
+      .map((r) => r.report);
+
+    const recommendations = buildRecommendations(memberReports, ctx, registry);
+    const riskAlerts: string[] = [];
+    const unavailableItems: string[] = [];
+
+    for (const run of orchestration.agentRuns) {
+      if (run.status !== "COMPLETED") {
+        const reason = `${run.code} ${run.name} ${run.status}: ${run.error || "Did not respond within timeout."}`;
+        riskAlerts.push(`[ORCHESTRATOR] ${reason}`);
+        unavailableItems.push(reason);
+      }
+    }
+
+    for (const r of memberReports) {
+      for (const b of r.blockersOrLimitations) {
+        if (b.startsWith("CRITICAL:") || b.startsWith("KILL SWITCH")) riskAlerts.push(`[${r.code}] ${b}`);
+      }
+      for (const u of r.unavailableData) {
+        unavailableItems.push(`[${r.code}] ${u}`);
+      }
+    }
+
+    const inPf = registry.indiaPaper.getSnapshot("india-paper");
+    const reconText = inPf?.reconciliation
+      ? `${inPf.reconciliation.reconciled ? "RECONCILED" : "MISMATCH"} (diff ${formatInr(inPf.reconciliation.discrepancyInr)})`
+      : "UNAVAILABLE";
+
+    const briefingSummary = [
+      `Boardroom orchestrated at ${ctx.istClock}: ${orchestration.completedCount}/${orchestration.totalInvited} agents COMPLETED`,
+      `(${orchestration.timedOutCount} timed out, ${orchestration.failedCount} failed, ${orchestration.totalDurationMs} ms total).`,
+      `Market sessions: NSE=${ctx.nseSession}, BSE=${ctx.bseSession}. Ops=${ctx.opsStatus}, DB=${ctx.databaseStatus}, Audit chain=${ctx.auditChainValid ? "INTACT" : "BROKEN"}.`,
+      `INR paper equity: ${inPf ? formatInr(inPf.equityInr) : "UNAVAILABLE"} (${reconText}). PAPER_TRADING_ONLY=true enforced.`,
+      `Synthesis mode: ${orchestration.aiSynthesis.mode}${orchestration.aiSynthesis.provider ? ` (${orchestration.aiSynthesis.provider})` : ""}.`,
+    ].join(" ");
+
+    const discussion: BoardroomMessage[] = [
+      {
+        id: makeId("msg"),
+        timestamp: Date.now(),
+        senderType: "SYSTEM",
+        senderId: "BOARDROOM_ORCHESTRATOR",
+        senderLabel: "OMNIVERSE BOARDROOM ORCHESTRATOR",
+        content: briefingSummary,
+        evidence: [
+          {
+            source: "ORCHESTRATOR",
+            key: "attendance_verified",
+            value: `${orchestration.completedCount}/${orchestration.totalInvited} completed`,
+            timestamp: Date.now(),
+            provenance: "VERIFIED",
+          },
+          { source: "OPS", key: "ops_status", value: ctx.opsStatus, timestamp: Date.now(), provenance: "VERIFIED" },
+          { source: "E7", key: "paper_lock", value: "PAPER_TRADING_ONLY=true", timestamp: Date.now(), provenance: "VERIFIED" },
+        ],
+        unavailableDisclosures: unavailableItems.slice(0, 8),
+      },
+    ];
+
+    if (aiSynthesisText) {
+      discussion.push({
+        id: makeId("msg"),
+        timestamp: Date.now(),
+        senderType: "SYNTHESIS",
+        senderId: `AI_${orchestration.aiSynthesis.provider}`,
+        senderLabel: `AI EXECUTIVE SYNTHESIS (${orchestration.aiSynthesis.provider})`,
+        content: aiSynthesisText,
+      });
+    }
+
+    const meeting: BoardroomMeeting = {
+      id: meetingId,
+      title,
+      agenda:
+        Array.isArray(options?.agenda) && options!.agenda.length > 0
+          ? options!.agenda.map((a) => redactSecrets(String(a).trim())).filter(Boolean).slice(0, 10)
+          : [...DEFAULT_AGENDA],
+      status: "ACTIVE",
+      initiatedBy: redactSecrets(options?.initiatedBy?.trim() || "Administrator"),
+      startedAt: orchestration.startedAt,
+      endedAt: null,
+      paperTradingOnly: true,
+      liveExecutionAllowed: false,
+      participants: invited,
+      memberReports,
+      briefingSummary,
+      discussion,
+      recommendations,
+      decisions: [],
+      finalMinutes: null,
+      riskAlerts,
+      unavailableItems,
+      orchestration,
+    };
+
+    this.meetings.unshift(meeting);
+    if (this.meetings.length > 50) this.meetings.length = 50;
+    this.persist();
+    return meeting;
+  }
+
+  /**
+   * Asynchronous question routing through the real Boardroom agent orchestrator.
+   */
+  async askQuestionOrchestrated(
+    meetingId: string,
+    question: string,
+    registry: OmniverseRegistry,
+    ctx: BoardroomContextSnapshot,
+    options?: {
+      targetEngines?: EngineId[];
+      timeoutMs?: number;
+      customExecutor?: CustomAgentExecutionHook;
+      aiFetchFn?: OrchestratorFetchFn;
+    },
+  ): Promise<{ ok: boolean; meeting?: BoardroomMeeting; orchestration?: BoardroomMeeting["orchestration"]; error?: string }> {
+    const meeting = this.getMeeting(meetingId);
+    if (!meeting) return { ok: false, error: `Meeting not found: ${meetingId}` };
+    if (meeting.status !== "ACTIVE") {
+      return { ok: false, error: "This meeting has already ended. Start a new meeting to ask questions." };
+    }
+    const cleanQ = redactSecrets(question.trim());
+    if (!cleanQ) return { ok: false, error: "Question cannot be empty." };
+
+    meeting.discussion.push({
+      id: makeId("msg"),
+      timestamp: Date.now(),
+      senderType: "ADMIN",
+      senderId: "ADMIN",
+      senderLabel: meeting.initiatedBy,
+      content: cleanQ,
+    });
+
+    const targets = this.selectRelevantEngines(cleanQ, options?.targetEngines).filter((t) =>
+      meeting.participants.includes(t),
+    );
+    const activeTargets = targets.length > 0 ? targets : meeting.participants;
+
+    const { summary: orchestration, aiSynthesisText } = await orchestrateBoardroomAgents({
+      participants: activeTargets,
+      registry,
+      ctx,
+      prompt: cleanQ,
+      meetingId,
+      timeoutMs: options?.timeoutMs,
+      customExecutor: options?.customExecutor,
+      aiFetchFn: options?.aiFetchFn,
+    });
+
+    this.recordAgentRuns(orchestration.agentRuns);
+    meeting.orchestration = orchestration;
+
+    const synthesisEvidence: BoardroomEvidence[] = [];
+    const synthesisUnavailable: string[] = [];
+
+    for (const run of orchestration.agentRuns) {
+      if (run.status === "COMPLETED" && run.report) {
+        const idx = meeting.memberReports.findIndex((m) => m.engineId === run.engineId);
+        if (idx >= 0) meeting.memberReports[idx] = run.report;
+        else meeting.memberReports.push(run.report);
+
+        synthesisEvidence.push(...run.report.evidence.slice(0, 3));
+        if (run.report.unavailableData.length > 0) {
+          synthesisUnavailable.push(...run.report.unavailableData.map((u) => `[${run.code}] ${u}`));
+        }
+        meeting.discussion.push({
+          id: makeId("msg"),
+          timestamp: Date.now(),
+          senderType: "ENGINE",
+          senderId: run.engineId,
+          senderLabel: `${run.code} · ${run.name} (${run.durationMs}ms)`,
+          reportMode: "DETERMINISTIC_BACKEND_ADAPTER",
+          content: run.outputSummary || run.report.summary,
+          evidence: run.report.evidence,
+          unavailableDisclosures: run.report.unavailableData.length > 0 ? run.report.unavailableData : undefined,
+        });
+      } else {
+        const failMsg = `${run.code} ${run.name} did NOT complete (${run.status}): ${run.error || "Execution error."}`;
+        synthesisUnavailable.push(failMsg);
+        meeting.discussion.push({
+          id: makeId("msg"),
+          timestamp: Date.now(),
+          senderType: "SYSTEM",
+          senderId: run.engineId,
+          senderLabel: `${run.code} · ${run.name} [${run.status}]`,
+          content: failMsg,
+        });
+      }
+    }
+
+    const recs = buildRecommendations(meeting.memberReports, ctx, registry);
+    meeting.recommendations = recs;
+
+    const deterministicSummary =
+      `Orchestration completed: ${orchestration.completedCount}/${orchestration.totalInvited} agents responded ` +
+      `(${orchestration.timedOutCount} timed out, ${orchestration.failedCount} failed in ${orchestration.totalDurationMs}ms). ` +
+      `Ops=${ctx.opsStatus}, DB=${ctx.databaseStatus}, NSE=${ctx.nseSession}. ` +
+      `${orchestration.aiSynthesis.reason}`;
+
+    meeting.discussion.push({
+      id: makeId("msg"),
+      timestamp: Date.now(),
+      senderType: "SYNTHESIS",
+      senderId: aiSynthesisText ? `AI_${orchestration.aiSynthesis.provider}` : "BOARDROOM_SYNTHESIS",
+      senderLabel: aiSynthesisText
+        ? `CROSS-ENGINE SYNTHESIS (${orchestration.aiSynthesis.provider})`
+        : "CROSS-ENGINE SYNTHESIS (DETERMINISTIC)",
+      reportMode: "DETERMINISTIC_BACKEND_ADAPTER",
+      content: aiSynthesisText ? `${aiSynthesisText}\n\n[${orchestration.aiSynthesis.reason}]` : deterministicSummary,
+      evidence: synthesisEvidence.slice(0, 8),
+      unavailableDisclosures:
+        synthesisUnavailable.length > 0 ? Array.from(new Set(synthesisUnavailable)).slice(0, 8) : undefined,
+    });
+
+    if (meeting.discussion.length > 160) {
+      meeting.discussion = [meeting.discussion[0], ...meeting.discussion.slice(-159)];
+    }
+
+    this.persist();
+    return { ok: true, meeting, orchestration };
   }
 
   proposeTask(input: {

@@ -90,6 +90,72 @@ export interface BoardroomTask {
   history: BoardroomTaskHistoryEntry[];
 }
 
+export type BoardroomAgentExecutionStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "TIMED_OUT" | "FAILED";
+
+export interface BoardroomAgentSpec {
+  agentId: string;
+  engineId: EngineId;
+  code: string;
+  name: string;
+  roleTitle: string;
+  description: string;
+  allowedTools: string[];
+  deniedTools: string[];
+  defaultTimeoutMs: number;
+  readOnly: true;
+}
+
+export interface BoardroomAgentToolResult {
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+  summary: string;
+  data?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface BoardroomAgentTaskRun {
+  runId: string;
+  meetingId: string | null;
+  agentId: string;
+  engineId: EngineId;
+  code: string;
+  name: string;
+  roleTitle: string;
+  prompt: string;
+  status: BoardroomAgentExecutionStatus;
+  startedAt: number;
+  completedAt: number;
+  durationMs: number;
+  timeoutMs: number;
+  allowedTools: string[];
+  toolsInvoked: BoardroomAgentToolResult[];
+  outputSummary: string | null;
+  report?: BoardroomMemberReport;
+  error: string | null;
+}
+
+export interface BoardroomAiSynthesisMeta {
+  mode: "REAL_LLM_SYNTHESIS" | "DETERMINISTIC_ONLY" | "LLM_FAILED_FALLBACK";
+  provider: "GEMINI" | "OPENAI" | "ANTHROPIC" | null;
+  model: string | null;
+  latencyMs: number | null;
+  reason: string;
+}
+
+export interface BoardroomOrchestrationSummary {
+  batchId: string;
+  startedAt: number;
+  completedAt: number;
+  totalDurationMs: number;
+  totalInvited: number;
+  completedCount: number;
+  timedOutCount: number;
+  failedCount: number;
+  agentRuns: BoardroomAgentTaskRun[];
+  aiSynthesis: BoardroomAiSynthesisMeta;
+}
+
 export interface BoardroomMeeting {
   id: string;
   title: string;
@@ -116,6 +182,7 @@ export interface BoardroomMeeting {
   finalMinutes: string | null;
   riskAlerts: string[];
   unavailableItems: string[];
+  orchestration?: BoardroomOrchestrationSummary;
 }
 
 export interface BoardroomSchedule {
@@ -136,6 +203,7 @@ export interface PersistedBoardroomState {
   meetings: BoardroomMeeting[];
   tasks: BoardroomTask[];
   schedules: BoardroomSchedule[];
+  agentRuns?: BoardroomAgentTaskRun[];
 }
 
 export interface BoardroomContextSnapshot {

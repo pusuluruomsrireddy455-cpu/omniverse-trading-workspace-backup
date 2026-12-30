@@ -281,6 +281,13 @@ export class MarketSchedulerService {
     this.alerts.unshift(alert);
     if (this.alerts.length > 100) this.alerts.length = 100;
     this.onStateChange?.();
+    if (input.severity === "CRITICAL" && this.registryRef?.integrations) {
+      void this.registryRef.integrations
+        .dispatchNotification(`[OMNIVERSE CRITICAL] ${input.title}: ${input.message}`)
+        .catch(() => {
+          // Best-effort outbound notification; alert remains persisted locally
+        });
+    }
     return alert;
   }
 
@@ -343,10 +350,32 @@ export class MarketSchedulerService {
     return true;
   }
 
+  detectHostingCapability() {
+    const explicitAlwaysOn = (process.env.ALWAYS_ON_HOST || "").trim().toLowerCase() === "true";
+    const isCloudRun = Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+    const deploymentEnvironment = explicitAlwaysOn
+      ? "DEDICATED_ALWAYS_ON_HOST"
+      : isCloudRun
+        ? "SERVERLESS_SCALE_TO_ZERO_CLOUD_RUN"
+        : "SINGLE_PROCESS_CONTAINER_OR_LOCAL";
+
+    return {
+      alwaysOnGuaranteed: explicitAlwaysOn,
+      deploymentEnvironment,
+      isServerlessScaleToZero: isCloudRun && !explicitAlwaysOn,
+      honestDisclosure: explicitAlwaysOn
+        ? "ALWAYS_ON_HOST=true configured. Scheduler timers run continuously inside this backend process."
+        : isCloudRun
+          ? "NOT GUARANTEED 24/7: Running inside a scale-to-zero Cloud Run container. Background timers pause when the container scales down or restarts. Deploy to a dedicated always-on VM/worker with ALWAYS_ON_HOST=true (or an external Cloud Scheduler trigger) for continuous 24/7 scanning."
+          : "NOT GUARANTEED 24/7: Scheduler runs only while this Node.js server process remains online. Set ALWAYS_ON_HOST=true only when deployed on an always-on VM/service.",
+    };
+  }
+
   getStatus() {
     const nse = getIndianMarketSession("NSE");
     const bse = getIndianMarketSession("BSE");
     const lockInfo = this.readLockInfo();
+    const hostingCapability = this.detectHostingCapability();
     this.lastHeartbeatAt = Date.now();
     return {
       status: this.status,
@@ -355,8 +384,9 @@ export class MarketSchedulerService {
       isRunningScanNow: this.activeRunId !== null,
       paperTradingOnly: true as const,
       requiresAlwaysOnHost: true as const,
-      hostingNote:
-        "Scheduler runs continuously inside this Node.js backend process (independent of browsers/iPhone). For true 24/7 operation, deploy this backend to an always-on host.",
+      alwaysOnGuaranteed: hostingCapability.alwaysOnGuaranteed,
+      hostingCapability,
+      hostingNote: hostingCapability.honestDisclosure,
       config: { ...this.config },
       marketSessions: {
         NSE: nse.session,
@@ -475,10 +505,13 @@ export class MarketSchedulerService {
       this.backoffUntil = null;
       this.armNextTimer(this.computeNextDelayMs());
       this.onStateChange?.();
+      const hostCap = this.detectHostingCapability();
       return {
         ok: true,
         status: this.status,
-        message: `24/7 market scanner ${action === "start" ? "STARTED" : "RESUMED"} (paper-only, browser-independent while host runs).`,
+        message: hostCap.alwaysOnGuaranteed
+          ? `Scheduled market scanner ${action === "start" ? "STARTED" : "RESUMED"} (paper-only, ALWAYS_ON_HOST=true).`
+          : `Scheduled market scanner ${action === "start" ? "STARTED" : "RESUMED"} (paper-only; runs while server process stays online — NOT guaranteed 24/7 on scale-to-zero containers).`,
       };
     }
     if (action === "pause") {
