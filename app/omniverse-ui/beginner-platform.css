@@ -1,0 +1,289 @@
+/* ==========================================================================
+   OMNIVERSE TRADING — Beginner-Friendly Home, Learn Trading,
+   Simple Paper Trading Ticket & Admin Live Trading Access Styles
+   ========================================================================== */
+
+.bp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 2px 18px;
+}
+
+.bp-hero {
+  position: relative;
+  border-radius: 14px;
+  padding: 18px 20px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background:
+    radial-gradient(ellipse 65% 60% at 88% 20%, rgba(16, 185, 129, 0.16), transparent 65%),
+    linear-gradient(135deg, rgba(5, 18, 20, 0.96), rgba(3, 10, 14, 0.98));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.bp-hero-title {
+  margin: 0 0 5px;
+  font-size: 1.32rem;
+  font-weight: 800;
+  color: #ecfdf5;
+}
+
+.bp-hero-sub {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #cbd5e1;
+  max-width: 680px;
+  line-height: 1.48;
+}
+
+.bp-q-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+  gap: 12px;
+}
+
+.bp-card {
+  background: linear-gradient(180deg, rgba(6, 18, 21, 0.94), rgba(4, 11, 14, 0.97));
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  border-radius: 12px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bp-card-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #6ee7b7;
+  margin: 0;
+}
+
+.bp-card-big {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.bp-card-body {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  line-height: 1.48;
+}
+
+.bp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.bp-badge.warn {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(217, 119, 6, 0.18);
+  color: #fde68a;
+}
+
+.bp-badge.danger {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(220, 38, 38, 0.2);
+  color: #fecaca;
+}
+
+.bp-advanced-drawer {
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(4, 12, 16, 0.72);
+  padding: 10px 14px;
+}
+
+.bp-advanced-drawer > summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #94a3b8;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bp-advanced-drawer[open] > summary {
+  color: #6ee7b7;
+  margin-bottom: 12px;
+}
+
+/* Learn Trading Interactive Grid */
+.bp-lesson-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.bp-lesson-card {
+  background: linear-gradient(180deg, rgba(6, 20, 23, 0.95), rgba(4, 11, 15, 0.98));
+  border: 1px solid rgba(34, 211, 238, 0.24);
+  border-radius: 12px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-lesson-card.done {
+  border-color: rgba(52, 211, 153, 0.58);
+}
+
+.bp-example-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  font-size: 0.78rem;
+  color: #d1fae5;
+  line-height: 1.45;
+}
+
+.bp-calc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+/* Simple Beginner Paper Order Card */
+.bp-trade-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 14px;
+}
+
+.bp-side-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.bp-side-btn {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(8, 20, 24, 0.85);
+  color: #cbd5e1;
+  font-size: 0.86rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.bp-side-btn.active-buy {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.26);
+  color: #ecfdf5;
+}
+
+.bp-side-btn.active-sell {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.24);
+  color: #fef2f2;
+}
+
+.bp-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  background: #041014;
+  color: #ecfdf5;
+  font-size: 0.86rem;
+}
+
+/* Admin Control — 3-Mode Banner & 11-Requirement Checklist */
+.bp-mode-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bp-mode-pill {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(6, 16, 20, 0.72);
+  opacity: 0.56;
+}
+
+.bp-mode-pill.active {
+  opacity: 1;
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  box-shadow: 0 0 22px rgba(16, 185, 129, 0.18);
+}
+
+.bp-mode-pill.active.locked {
+  border-color: #f59e0b;
+  background: rgba(217, 119, 6, 0.18);
+}
+
+.bp-mode-pill.active.live {
+  border-color: #ef4444;
+  background: rgba(220, 38, 38, 0.2);
+}
+
+.bp-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-check-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(4, 14, 18, 0.86);
+}
+
+.bp-check-row.pass {
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+.bp-check-row.fail {
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+/* Expandable Advanced Navigation Drawer in Header */
+.nav-advanced-toggle {
+  border-style: dashed !important;
+  color: #67e8f9 !important;
+}
+
+.nav-advanced-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav-advanced-group[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 900px) {
+  .bp-trade-grid,
+  .bp-mode-strip {
+    grid-template-columns: 1fr;
+  }
+}

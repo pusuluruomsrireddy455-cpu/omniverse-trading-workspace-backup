@@ -9,6 +9,7 @@ import { appRouter } from "@opentrader/trpc";
 import { adminAuth, createContext } from "./trpc.js";
 import { parseCookieValue, SESSION_COOKIE_NAME } from "./auth.js";
 import { registerOmniverseRoutes } from "./omniverse/routes.js";
+import { registerEngineCommandRoutes } from "./omniverse/engine-command-routes.js";
 import { registerOmniverseUpgradeRoutes } from "./omniverse/upgrade-routes.js";
 import { registerBoardroomRoutes } from "./omniverse/boardroom/routes.js";
 import { registerPipelineAndReportRoutes } from "./omniverse/pipeline-routes.js";
@@ -276,6 +277,9 @@ export const createServer = (params: CreateServerOptions) => {
 
   // Register Omniverse 8-engine REST API routes (backward-compatible)
   registerOmniverseRoutes(fastify, adminAuth);
+
+  // Register Eight-Engine Command Centre master control, diagnostics & engine detail routes
+  registerEngineCommandRoutes(fastify, adminAuth);
 
   // Register Indian Markets, Broker Connection Centre, INR Paper Portfolios & Paper Automation routes
   registerOmniverseUpgradeRoutes(fastify, adminAuth);

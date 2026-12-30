@@ -18,6 +18,9 @@
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/dashboard-skin.css" />
     <link rel="stylesheet" href="/boardroom-meeting.css" />
+    <link rel="stylesheet" href="/boardroom-arena.css" />
+    <link rel="stylesheet" href="/beginner-platform.css" />
+    <link rel="stylesheet" href="/engine-command.css" />
     <link rel="stylesheet" href="/edge-orbit.css" />
   </head>
   <body data-view="overview" data-gate="intro">
@@ -216,37 +219,41 @@
         </div>
 
         <nav class="ref-top-nav" id="nav-list" aria-label="Primary Navigation">
-          <button class="nav-item active" data-view="overview" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg><span>Command Centre</span></button>
-          <button class="nav-item" data-view="india" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7"/></svg><span>Indian Markets</span></button>
-          <button class="nav-item" data-view="terminal" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>International Markets</span></button>
-          <button class="nav-item" data-view="crypto" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 8h4a2 2 0 0 1 0 4h-4zm0 4h4.5a2 2 0 0 1 0 4H9.5zM11 6v2m2-2v2m-2 8v2m2-2v2"/></svg><span>Cryptocurrency</span></button>
-          <button class="nav-item" data-view="forex" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M16 7.5c0-1.7-1.8-3-4-3s-4 1.3-4 3 1.5 2.6 4 3.2 4 1.5 4 3.3-1.8 3-4 3-4-1.3-4-3"/></svg><span>Forex</span></button>
-          <button class="nav-item" data-view="commodities" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l4-6h10l4 6H3zm4-6 3-5h4l3 5"/></svg><span>Commodities</span></button>
-          <div class="nav-sep" aria-hidden="true"></div>
-          <button class="nav-item" data-view="intelligence" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M7 14l3-4 3 2 4-6"/><circle cx="7" cy="14" r="1.2"/><circle cx="17" cy="6" r="1.2"/></svg><span>Market Intelligence</span></button>
-          <button class="nav-item" data-view="strategies" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v5l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg><span>Strategy Lab</span></button>
-          <button class="nav-item" data-view="backtest" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4l3 2"/></svg><span>Backtest Centre</span></button>
+          <button class="nav-item active" data-view="overview" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
+          <button class="nav-item nav-item-boardroom" data-view="boardroom" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M3 19c0-3 2.2-5 5-5s5 2 5 5M11 19c0-3 2.2-5 5-5s5 2 5 5"/></svg><span>AI Boardroom</span></button>
+          <button class="nav-item" data-view="india" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7"/></svg><span>Markets</span></button>
+          <button class="nav-item" data-view="portfolio" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8 6V4h8v2M3 11h18"/></svg><span>My Portfolio</span></button>
           <button class="nav-item" data-view="paper" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Paper Trading</span></button>
+          <button class="nav-item" data-view="learn" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5V21.5"/></svg><span>Learn Trading</span></button>
           <button class="nav-item" data-view="risk" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 5 3.2 8.2 7 9.5 3.8-1.3 7-4.5 7-9.5V6l-7-3z"/><path d="M9.5 12.2 11.2 14l3.5-3.8"/></svg><span>Risk Centre</span></button>
-          <button class="nav-item" data-view="engines" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3m-2.9-7.1-2.1 2.1M7 17l-2.1 2.1m0-14.2L7 7m10 10 2.1 2.1"/></svg><span>Engine Control</span></button>
-          <button class="nav-item" data-view="performance" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16v-4m4 4V8m4 8v-6m4 6V5"/></svg><span>Performance</span></button>
-          <button class="nav-item" data-view="api_monitor" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h3l2-6 4 12 2-6h5"/></svg><span>API Monitor</span></button>
-          <button class="nav-item" data-view="settings" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span>Settings</span></button>
-          <div class="nav-sep" aria-hidden="true"></div>
-          <button class="nav-item nav-item-sub" data-view="watchlist" type="button">Watchlist</button>
-          <button class="nav-item nav-item-sub" data-view="brokers" type="button">Brokers</button>
-          <button class="nav-item nav-item-sub" data-view="integrations" type="button">API Centre</button>
-          <button class="nav-item nav-item-sub" data-view="vault" type="button">API Vault</button>
-          <button class="nav-item nav-item-sub" data-view="copy_strategies" type="button">Copy Strategies</button>
-          <button class="nav-item nav-item-sub" data-view="fintech" type="button">FinTech Lab</button>
-          <button class="nav-item nav-item-sub" data-view="portfolio" type="button">INR Portfolio</button>
-          <button class="nav-item nav-item-sub" data-view="research" type="button">Research</button>
-          <button class="nav-item nav-item-sub" data-view="automation" type="button">Automation</button>
-          <button class="nav-item nav-item-sub" data-view="reports" type="button">Reports</button>
-          <button class="nav-item nav-item-sub" data-view="alerts" type="button">Alerts</button>
-          <button class="nav-item nav-item-sub" data-view="ops" type="button">Operations</button>
-          <button class="nav-item nav-item-boardroom" data-view="boardroom" type="button">Boardroom</button>
-          <button class="nav-item nav-item-boardroom" data-view="boardroom_live" type="button">Boardroom Live</button>
+          <button class="nav-item" data-view="admin_control" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin Control</span></button>
+          <button class="nav-item" data-view="engines" type="button"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4M18 9h4m-4 6h4"/></svg><span>8-Engine Command</span></button>
+          <button class="nav-item nav-advanced-toggle" id="nav-advanced-toggle" type="button" aria-expanded="false"><span>Advanced Tools ▾</span></button>
+          <div class="nav-advanced-group" id="nav-advanced-group" hidden>
+            <div class="nav-sep" aria-hidden="true"></div>
+            <button class="nav-item nav-item-sub" data-view="terminal" type="button">International</button>
+            <button class="nav-item nav-item-sub" data-view="crypto" type="button">Crypto</button>
+            <button class="nav-item nav-item-sub" data-view="forex" type="button">Forex</button>
+            <button class="nav-item nav-item-sub" data-view="commodities" type="button">Commodities</button>
+            <button class="nav-item nav-item-sub" data-view="intelligence" type="button">Market Intel</button>
+            <button class="nav-item nav-item-sub" data-view="strategies" type="button">Strategy Lab</button>
+            <button class="nav-item nav-item-sub" data-view="backtest" type="button">Backtest</button>
+            <button class="nav-item nav-item-sub" data-view="performance" type="button">Performance</button>
+            <button class="nav-item nav-item-sub" data-view="api_monitor" type="button">API Monitor</button>
+            <button class="nav-item nav-item-sub" data-view="watchlist" type="button">Watchlist</button>
+            <button class="nav-item nav-item-sub" data-view="brokers" type="button">Brokers</button>
+            <button class="nav-item nav-item-sub" data-view="integrations" type="button">API Centre</button>
+            <button class="nav-item nav-item-sub" data-view="vault" type="button">API Vault</button>
+            <button class="nav-item nav-item-sub" data-view="copy_strategies" type="button">Copy Strategies</button>
+            <button class="nav-item nav-item-sub" data-view="fintech" type="button">FinTech Lab</button>
+            <button class="nav-item nav-item-sub" data-view="research" type="button">Research</button>
+            <button class="nav-item nav-item-sub" data-view="automation" type="button">Automation</button>
+            <button class="nav-item nav-item-sub" data-view="reports" type="button">Reports</button>
+            <button class="nav-item nav-item-sub" data-view="alerts" type="button">Alerts</button>
+            <button class="nav-item nav-item-sub" data-view="ops" type="button">Operations</button>
+            <button class="nav-item nav-item-sub" data-view="boardroom_live" type="button">Boardroom Live</button>
+            <button class="nav-item nav-item-sub" data-view="settings" type="button">Settings</button>
+          </div>
           <div class="sidebar-guard" id="sidebar-guard"><span class="sg-shield">&#128737;</span><div><strong>OMNI GUARD</strong><small id="sidebar-guard-text">Risk Protection Active</small></div></div>
         </nav>
 

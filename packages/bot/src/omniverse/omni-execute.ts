@@ -354,6 +354,14 @@ export class OmniExecuteEngine extends BaseOmniverseEngine {
     const started = performance.now();
     this.rollDailyPnlIfNeeded();
 
+    if (this.isStopped()) {
+      return {
+        ok: false,
+        code: "ENGINE_STOPPED",
+        error: "OMNI EXECUTE (E7) is currently STOPPED by administrator. Start the engine to resume paper order execution.",
+      };
+    }
+
     // Hard PAPER_TRADING_ONLY lock (case-insensitive; any explicit value other than "true" is blocked)
     const paperFlag = process.env.PAPER_TRADING_ONLY?.trim().toLowerCase();
     if (paperFlag && paperFlag !== "true") {

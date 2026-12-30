@@ -251,6 +251,194 @@ export function registerBoardroomRoutes(fastify: FastifyInstance, adminAuth: Adm
     return result;
   });
 
+  // Real-time SSE stream for live Boardroom agent presence, handshakes, heartbeats & activity
+  fastify.get("/api/omniverse/boardroom/meetings/:id/stream", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const id = String((req.params as { id?: string }).id ?? "");
+    const meeting = registry.boardroom.getMeeting(id);
+    if (!meeting) return reply.status(404).send({ ok: false, error: "Meeting not found." });
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+
+    const writeEvent = (event: string, data: unknown) => {
+      try {
+        raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        // Ignore broken pipe on client disconnect
+      }
+    };
+
+    // Send initial authoritative meeting snapshot immediately
+    writeEvent("snapshot", meeting);
+
+    const unsubscribe = registry.boardroom.subscribeMeetingEvents(id, (evt) => {
+      writeEvent(evt.event, evt.data);
+    });
+
+    const keepAliveTimer = setInterval(() => {
+      const current = registry.boardroom.getMeeting(id);
+      if (!current || current.status !== "ACTIVE") {
+        writeEvent("meeting_ended", { meetingId: id, status: "ENDED" });
+        cleanup();
+        try {
+          raw.end();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      registry.boardroom.heartbeatMeeting(id, registry);
+      try {
+        raw.write(`: heartbeat ${Date.now()}\n\n`);
+      } catch {
+        cleanup();
+      }
+    }, 15_000);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(keepAliveTimer);
+      unsubscribe();
+    };
+
+    req.raw.on("close", cleanup);
+    req.raw.on("error", cleanup);
+  });
+
+  // Invite all 8 AI agents into an active meeting (or reconnect missing agents)
+  fastify.post("/api/omniverse/boardroom/meetings/:id/invite-all", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const id = String((req.params as { id?: string }).id ?? "");
+    const body = asObj(req.body);
+    const ctx = await buildLiveContext(adminAuth);
+    const res = await registry.boardroom.inviteAllAgents(id, registry, ctx, {
+      timeoutMs: Number.isFinite(Number(body.timeoutMs)) ? Number(body.timeoutMs) : undefined,
+    });
+    if (!res.ok) return reply.status(400).send(res);
+    return res;
+  });
+
+  // Retry failed/disconnected agent(s) cleanly without hiding failures
+  fastify.post("/api/omniverse/boardroom/meetings/:id/retry-failed", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const id = String((req.params as { id?: string }).id ?? "");
+    const body = asObj(req.body);
+    const engineId =
+      typeof body.engineId === "string" && ALL_BOARDROOM_ENGINES.includes(body.engineId.toUpperCase() as EngineId)
+        ? (body.engineId.toUpperCase() as EngineId)
+        : undefined;
+    const ctx = await buildLiveContext(adminAuth);
+    const res = await registry.boardroom.retryFailedAgents(id, registry, ctx, {
+      engineId,
+      timeoutMs: Number.isFinite(Number(body.timeoutMs)) ? Number(body.timeoutMs) : undefined,
+    });
+    if (!res.ok) return reply.status(400).send(res);
+    return res;
+  });
+
+  // Explicit heartbeat check probing live engine reachability
+  fastify.post("/api/omniverse/boardroom/meetings/:id/heartbeat", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const id = String((req.params as { id?: string }).id ?? "");
+    const res = registry.boardroom.heartbeatMeeting(id, registry);
+    if (!res.ok) return reply.status(404).send(res);
+    return res;
+  });
+
+  // Beginner-friendly plain-English Home Dashboard aggregator
+  fastify.get("/api/omniverse/beginner/home", async (req, reply) => {
+    if (!requireAdmin(adminAuth, req, reply)) return;
+    const ctx = await buildLiveContext(adminAuth);
+    const snapshots = registry.getAllSnapshots();
+    const onlineCount = snapshots.filter((s) => s.operationalState !== "STOPPED" && s.status !== "OFFLINE").length;
+    const activeMeeting = registry.boardroom.listMeetings().find((m) => m.status === "ACTIVE") ?? null;
+    const latestMeeting = activeMeeting ?? registry.boardroom.listMeetings()[0] ?? null;
+    const inPf = registry.indiaPaper.getSnapshot("india-paper");
+    const ks = registry.guard.getKillSwitch();
+    const limits = registry.guard.getLimits();
+    const modeStatus = await registry.tradingMode.getStatus(registry);
+    const brokers = registry.brokers.listStatuses();
+    const brokerConnected = brokers.some((b) => b.connectionState === "CONNECTED");
+
+    const portfolioSafe = !ks.engaged && ctx.auditChainValid && (inPf?.reconciliation?.reconciled ?? true);
+
+    return {
+      ok: true,
+      generatedAt: Date.now(),
+      questions: {
+        market: {
+          title: "What is happening in the market?",
+          nseSession: ctx.nseSession,
+          bseSession: ctx.bseSession,
+          istClock: ctx.istClock,
+          dataFeedType: brokerConnected ? "LIVE_BROKER_FEED" : "DELAYED_PUBLIC_FEED",
+          summary:
+            ctx.nseSession === "OPEN"
+              ? brokerConnected
+                ? "Indian stock markets (NSE & BSE) are currently OPEN with live broker quotes connected."
+                : "Indian stock markets (NSE & BSE) are currently OPEN. Prices are using delayed public quotes until a live broker is connected."
+              : `Indian stock markets are currently ${ctx.nseSession} (${ctx.istClock}). You can safely study prices, review lessons, and test strategies in Paper Trading.`,
+        },
+        aiAgents: {
+          title: "What are the 8 AI agents analysing?",
+          onlineCount,
+          totalCount: snapshots.length,
+          activeMeetingId: activeMeeting?.id ?? null,
+          activeMeetingJoined: activeMeeting?.joinedCount ?? 0,
+          summary: activeMeeting
+            ? `Boardroom meeting ${activeMeeting.id} is ACTIVE with ${activeMeeting.joinedCount ?? 0}/8 AI agents joined and monitoring data, risk, and paper portfolios.`
+            : `${onlineCount}/8 AI engines are running and ready. Start a Boardroom Meeting to watch all 8 AI agents join and explain the market in plain English.`,
+          beginnerSummary: latestMeeting?.beginnerSummary ?? null,
+        },
+        portfolioSafety: {
+          title: "Is my portfolio safe?",
+          safe: portfolioSafe,
+          killSwitchEngaged: ks.engaged,
+          omniGuardActive: true,
+          reconciled: inPf?.reconciliation?.reconciled ?? false,
+          equityInr: inPf?.equityInr ?? 0,
+          cashInr: inPf?.cashInr ?? 0,
+          maxDrawdownPct: limits.maxDrawdownPct,
+          summary: ks.engaged
+            ? "Emergency Kill Switch is ON — all new orders are paused for safety."
+            : "Your practice portfolio is protected by OMNI GUARD (always on). Real money cannot be spent while Paper Trading Mode is active.",
+        },
+        tradingMode: {
+          title: "What is my current trading mode?",
+          mode: modeStatus.mode,
+          accessState: modeStatus.accessState ?? "PAPER_TRADING",
+          paperTradingOnly: modeStatus.paperTradingOnly,
+          liveLocked: modeStatus.mode !== "LIVE",
+          summary:
+            modeStatus.mode === "LIVE"
+              ? "Live Trading Authorised (strict OMNI GUARD limits active)."
+              : "Paper Trading Active (Practice Mode). Virtual funds only — ₹0 real money is at risk.",
+        },
+        nextLearningStep: {
+          title: "What should I learn next?",
+          recommendedLessonId: (inPf?.orders?.length ?? 0) > 0 ? "stop-loss" : "paper-trading",
+          recommendedLessonTitle:
+            (inPf?.orders?.length ?? 0) > 0
+              ? "How a Stop-Loss Protects Your Money"
+              : "How Paper Trading Works (Practice Safely)",
+          summary:
+            (inPf?.orders?.length ?? 0) > 0
+              ? "You already placed practice orders! Next, learn how Stop-Loss limits your maximum possible loss."
+              : "Start with our 2-minute interactive guide to Stocks, Profit & Loss, and Risk before placing your first virtual practice order.",
+        },
+      },
+    };
+  });
+
   // Downloadable meeting minutes (Markdown or JSON, secrets redacted)
   fastify.get("/api/omniverse/boardroom/meetings/:id/export", async (req, reply) => {
     if (!requireAdmin(adminAuth, req, reply)) return;

@@ -121,10 +121,52 @@ export interface MarketSeriesResult {
   error?: string;
 }
 
+export type EngineOperationalState = "RUNNING" | "STOPPED" | "DEGRADED" | "OFFLINE";
+
+export type EngineControlAction = "HEALTH_CHECK" | "START" | "STOP" | "RESET_TELEMETRY";
+
 export interface EngineErrorRecord {
   timestamp: number;
   code: string;
   message: string;
+}
+
+export interface EngineExecutionRecord {
+  id: string;
+  timestamp: number;
+  action: string;
+  status: "OK" | "WARN" | "ERROR";
+  latencyMs: number | null;
+  detail: string;
+}
+
+export interface EngineLogEntry {
+  id: string;
+  timestamp: number;
+  level: "INFO" | "WARN" | "ERROR";
+  code: string;
+  message: string;
+}
+
+export interface EngineDiagnosticCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface EngineDiagnosticResult {
+  engineId: EngineId;
+  code: string;
+  name: string;
+  status: EngineHealthStatus;
+  operationalState: EngineOperationalState;
+  ok: boolean;
+  latencyMs: number;
+  checkedAt: number;
+  heartbeatAt: number;
+  criticalProtected: boolean;
+  summary: string;
+  checks: EngineDiagnosticCheck[];
 }
 
 export interface EngineSnapshot {
@@ -134,6 +176,15 @@ export interface EngineSnapshot {
   division: BusinessDivision;
   responsibility: string;
   status: EngineHealthStatus;
+  operationalState?: EngineOperationalState;
+  criticalProtected?: boolean;
+  dependencies?: EngineId[];
+  startedAt?: number;
+  lastHeartbeatAt?: number;
+  lastDiagnosticAt?: number | null;
+  lastDiagnosticSummary?: string | null;
+  executionHistoryCount?: number;
+  supportedControls?: EngineControlAction[];
   lastUpdated: number;
   invocationCount: number;
   errorCount: number;
@@ -147,13 +198,39 @@ export interface EngineSnapshot {
   };
 }
 
+export interface EngineDetailsSnapshot extends EngineSnapshot {
+  operationalState: EngineOperationalState;
+  criticalProtected: boolean;
+  dependencies: EngineId[];
+  dependentEngines: EngineId[];
+  startedAt: number;
+  lastHeartbeatAt: number;
+  lastDiagnosticAt: number | null;
+  lastDiagnosticSummary: string | null;
+  lastDiagnostic: EngineDiagnosticResult | null;
+  executionHistory: EngineExecutionRecord[];
+  recentLogs: EngineLogEntry[];
+  supportedControls: EngineControlAction[];
+  safetyNotice: string | null;
+}
+
 export interface EngineContract {
   readonly id: EngineId;
   readonly code: string;
   readonly name: string;
   readonly division: BusinessDivision;
   readonly responsibility: string;
+  readonly criticalProtected?: boolean;
   health(): EngineSnapshot;
+  runHealthCheck?(extraChecks?: EngineDiagnosticCheck[]): EngineDiagnosticResult;
+  startEngine?(actor: string): { ok: boolean; changed: boolean; message: string; snapshot: EngineSnapshot };
+  stopEngine?(
+    actor: string,
+    reason?: string,
+  ): { ok: boolean; changed: boolean; blocked?: boolean; code?: string; message: string; snapshot: EngineSnapshot };
+  resetTelemetry?(actor: string): { ok: boolean; message: string; snapshot: EngineSnapshot };
+  getDetails?(dependencies: EngineId[], dependentEngines: EngineId[]): EngineDetailsSnapshot;
+  getRecentLogs?(limit?: number): EngineLogEntry[];
 }
 
 export interface IndicatorSnapshot {

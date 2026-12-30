@@ -156,6 +156,79 @@ export interface BoardroomOrchestrationSummary {
   aiSynthesis: BoardroomAiSynthesisMeta;
 }
 
+export type BoardroomAgentPresenceState =
+  | "INVITED"
+  | "CONNECTING"
+  | "JOINED"
+  | "LISTENING"
+  | "ANALYSING"
+  | "SPEAKING"
+  | "COMPLETED"
+  | "FAILED"
+  | "DISCONNECTED";
+
+export interface BoardroomParticipantState {
+  agentId: string;
+  engineId: EngineId;
+  code: string;
+  name: string;
+  roleTitle: string;
+  state: BoardroomAgentPresenceState;
+  invitedAt: number;
+  connectedAt: number | null;
+  joinedAt: number | null;
+  lastHeartbeatAt: number | null;
+  completedAt: number | null;
+  ackId: string | null;
+  latencyMs: number | null;
+  failureReason: string | null;
+  retryCount: number;
+  currentTask: string;
+  speakingText: string | null;
+  analysisSummary: string | null;
+  riskLabel: "LOW" | "MODERATE" | "HIGH" | "UNKNOWN";
+}
+
+export interface BoardroomActivityEvent {
+  id: string;
+  timestamp: number;
+  type:
+    | "MEETING_CREATED"
+    | "AGENT_INVITED"
+    | "AGENT_CONNECTING"
+    | "AGENT_JOINED"
+    | "AGENT_ANALYSING"
+    | "AGENT_SPEAKING"
+    | "AGENT_COMPLETED"
+    | "AGENT_FAILED"
+    | "AGENT_DISCONNECTED"
+    | "AGENT_HEARTBEAT"
+    | "MEETING_ENDED";
+  engineId?: EngineId;
+  code?: string;
+  state?: BoardroomAgentPresenceState;
+  message: string;
+}
+
+export interface BoardroomBeginnerSummary {
+  marketTrend: "Positive" | "Negative" | "Uncertain";
+  marketTrendDetail: string;
+  riskLevel: "Lower Risk" | "Moderate Risk" | "High Risk";
+  riskScoreOutOf10: number;
+  riskDetail: string;
+  practiceSuggestion: string;
+  practiceActionTag: "Practice BUY (Small Size)" | "Practice HOLD / Observe" | "Pause & Review Risk";
+  whyItMatters: string;
+  agentBullets: Array<{
+    engineId: EngineId;
+    code: string;
+    name: string;
+    state: BoardroomAgentPresenceState;
+    plainEnglish: string;
+  }>;
+  disclaimer: string;
+}
+
 export interface BoardroomMeeting {
   id: string;
   title: string;
@@ -167,6 +240,13 @@ export interface BoardroomMeeting {
   paperTradingOnly: true;
   liveExecutionAllowed: false;
   participants: EngineId[];
+  participantStates?: Record<string, BoardroomParticipantState>;
+  activityLog?: BoardroomActivityEvent[];
+  beginnerSummary?: BoardroomBeginnerSummary;
+  heartbeatActive?: boolean;
+  lastHeartbeatAt?: number | null;
+  joinedCount?: number;
+  failedCount?: number;
   memberReports: BoardroomMemberReport[];
   briefingSummary: string;
   discussion: BoardroomMessage[];

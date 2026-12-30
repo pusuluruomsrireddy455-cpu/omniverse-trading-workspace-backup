@@ -12,6 +12,7 @@ export * from "./omni-research.js";
 export * from "./persistence.js";
 export * from "./registry.js";
 export * from "./routes.js";
+export * from "./engine-command-routes.js";
 export * from "./products/product-registry.js";
 export * from "./products/market-intelligence-service.js";
 export * from "./products/quant-research-service.js";

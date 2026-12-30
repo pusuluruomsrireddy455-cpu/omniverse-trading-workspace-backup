@@ -132,6 +132,50 @@ export interface LiveBrokerExecutionAdapter {
   healthCheck(): Promise<{ healthy: boolean; latencyMs: number; message: string }>;
 }
 
+export type TradingAccessState =
+  | "PAPER_TRADING"
+  | "LIVE_TRADING_LOCKED"
+  | "LIVE_TRADING_AUTHORISED";
+
+export type AdminLiveUnlockRequirementId =
+  | "ADMIN_SESSION"
+  | "STRONG_ADMIN_VERIFICATION"
+  | "EXPLICIT_REAL_MONEY_CONFIRMATION"
+  | "BROKER_API_CONNECTED"
+  | "BROKER_ACCOUNT_AUTHORISED"
+  | "ACCOUNT_OWNERSHIP_CONFIRMED"
+  | "RISK_CONFIG_COMPLETE"
+  | "REGULATORY_RESTRICTIONS_VERIFIED"
+  | "BROKER_CONNECTIVITY_TEST"
+  | "RISK_ENGINE_TEST"
+  | "AUDIT_RECORD_READY";
+
+export interface AdminLiveUnlockCheck {
+  id: AdminLiveUnlockRequirementId;
+  step: number;
+  label: string;
+  passed: boolean;
+  required: true;
+  detail: string;
+  checkedAt: number;
+}
+
+export interface LiveUnlockTestResult {
+  passed: boolean;
+  checkedAt: number;
+  latencyMs: number;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface AdminLiveUnlockRequest {
+  adminPasswordVerified: boolean;
+  confirmRealMoneyLossRisk: boolean;
+  confirmAccountOwnership: boolean;
+  confirmRegulatoryCompliance: boolean;
+  reason?: string;
+}
+
 export interface LiveGateCheck {
   id:
     | "BROKER_CONNECTED"

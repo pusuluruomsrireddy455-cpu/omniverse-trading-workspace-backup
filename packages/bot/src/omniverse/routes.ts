@@ -779,6 +779,14 @@ export function registerOmniverseRoutes(fastify: FastifyInstance, adminAuth: Adm
       });
     }
 
+    if (registry.execute.isStopped()) {
+      return reply.status(400).send({
+        ok: false,
+        code: "ENGINE_STOPPED",
+        error: "OMNI EXECUTE (E7) is currently STOPPED by administrator. Start the engine to resume paper order execution.",
+      });
+    }
+
     const instrument = registry.data.getInstrument(symbol);
     if (!instrument) {
       return reply.status(400).send({ ok: false, code: "UNKNOWN_INSTRUMENT", error: `Unsupported symbol: ${symbol}` });

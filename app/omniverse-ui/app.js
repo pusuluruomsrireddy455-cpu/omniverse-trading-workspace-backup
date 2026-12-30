@@ -26,9 +26,23 @@ import {
 } from "./upgrade-views.js";
 import {
   bindBoardroomEvents,
+  disconnectBoardroomStream,
   loadBoardroomData,
   renderBoardroomView,
 } from "./boardroom-view.js";
+import {
+  bindAdminControlEvents,
+  bindBeginnerHomeEvents,
+  bindBeginnerPaperEvents,
+  bindLearnTradingEvents,
+  loadAdminControlData,
+  loadBeginnerHomeData,
+  loadBeginnerPaperData,
+  renderAdminControlView,
+  renderBeginnerHomeSection,
+  renderBeginnerPaperTicket,
+  renderLearnTradingView,
+} from "./beginner-views.js";
 import {
   bindCommandCentreEvents,
   loadCommandCentreData,
@@ -81,6 +95,11 @@ import {
   loadIntelligenceViewData,
   renderIntelligenceView,
 } from "./intelligence-view.js";
+import {
+  bindEngineCommandEvents,
+  loadEngineCommandData,
+  renderEngineCommandView,
+} from "./engine-command-view.js";
 import { formatInr, formatUsdWithInr } from "./currency.js";
 
 const VIEW_LABELS = {
@@ -104,14 +123,16 @@ const VIEW_LABELS = {
   backtest: "Backtest Centre",
   research: "Quantitative Research",
   risk: "Risk Management",
-  engines: "Eight-Engine Network",
+  engines: "Eight-Engine Command",
   performance: "Performance Analytics",
   automation: "Automation Control",
   reports: "Reports",
   alerts: "Alerts",
   ops: "Operations & Diagnostics",
-  boardroom: "Boardroom",
+  boardroom: "AI Boardroom",
   boardroom_live: "Boardroom Live (WebRTC)",
+  learn: "Learn Trading",
+  admin_control: "Admin Control — Live Access",
   settings: "Settings",
 };
 
@@ -668,8 +689,22 @@ async function loadViewData(view, options = {}) {
   const refreshParam = options.bypassCache ? "&refresh=true" : "";
   await loadCoreData();
   if (view === "overview") {
-    await Promise.all([loadCommandCentreData(state, api), loadDashboardHomeData(state, api)]);
+    await Promise.all([
+      loadBeginnerHomeData(state, api),
+      loadCommandCentreData(state, api),
+      loadDashboardHomeData(state, api),
+    ]);
     return;
+  }
+  if (view === "learn") {
+    return;
+  }
+  if (view === "admin_control") {
+    await loadAdminControlData(state, api);
+    return;
+  }
+  if (view === "paper") {
+    await loadBeginnerPaperData(state, api);
   }
   if (view === "watchlist") {
     await loadWatchlistData(state, api);
@@ -728,6 +763,11 @@ async function loadViewData(view, options = {}) {
   }
   if (view === "intelligence") {
     await loadIntelligenceViewData(state, api);
+    updateGlobalChrome();
+    return;
+  }
+  if (view === "engines") {
+    await loadEngineCommandData(state, api);
     updateGlobalChrome();
     return;
   }
@@ -2441,8 +2481,9 @@ function renderCurrentView() {
   document.body.dataset.view = state.view;
   unmountConduitCanvas();
   const root = document.getElementById("view-root");
-  if (state.view === "overview") root.innerHTML = `${renderDashboardHome(state)}<details class="dh-details"><summary>Owner controls, engine cards &amp; reports (Command Centre)</summary>${renderCommandCentreView(state)}</details>`;
-  else if (state.view === "india") root.innerHTML = renderIndiaMarketsView(state);
+  if (state.view === "overview") {
+    root.innerHTML = `${renderBeginnerHomeSection(state)}<details class="bp-advanced-drawer"><summary>Show Advanced Quantitative Terminal &amp; Owner Command Centre ▾</summary>${renderDashboardHome(state)}<details class="dh-details"><summary>Owner controls, engine cards &amp; reports (Command Centre)</summary>${renderCommandCentreView(state)}</details></details>`;
+  } else if (state.view === "india") root.innerHTML = renderIndiaMarketsView(state);
   else if (state.view === "terminal" || state.view === "crypto") root.innerHTML = renderTerminalView();
   else if (state.view === "forex") root.innerHTML = renderForexView(state);
   else if (state.view === "commodities") root.innerHTML = renderCommoditiesView(state);
@@ -2454,9 +2495,10 @@ function renderCurrentView() {
   else if (state.view === "strategies") root.innerHTML = renderStrategiesView();
   else if (state.view === "backtest") root.innerHTML = renderBacktestView();
   else if (state.view === "research") root.innerHTML = renderResearchView(state);
-  else if (state.view === "paper") root.innerHTML = renderPaperView();
-  else if (state.view === "risk") root.innerHTML = renderRiskView();
-  else if (state.view === "engines") root.innerHTML = renderEnginesView();
+  else if (state.view === "paper") {
+    root.innerHTML = `${renderBeginnerPaperTicket(state)}<details class="bp-advanced-drawer" open><summary>Advanced Order Ticket, Positions &amp; Ledger ▾</summary>${renderPaperView()}</details>`;
+  } else if (state.view === "risk") root.innerHTML = renderRiskView();
+  else if (state.view === "engines") root.innerHTML = renderEngineCommandView(state);
   else if (state.view === "performance") root.innerHTML = renderPerformanceView();
   else if (state.view === "automation") root.innerHTML = renderAutomationView(state);
   else if (state.view === "reports") root.innerHTML = renderReportsView(state);
@@ -2468,9 +2510,20 @@ function renderCurrentView() {
   else if (state.view === "boardroom_live") root.innerHTML = renderBoardroomLiveView(state);
   else if (state.view === "ops") root.innerHTML = renderOpsView(state);
   else if (state.view === "boardroom") root.innerHTML = renderBoardroomView(state);
+  else if (state.view === "learn") root.innerHTML = renderLearnTradingView(state);
+  else if (state.view === "admin_control") root.innerHTML = renderAdminControlView(state);
   else if (state.view === "settings") root.innerHTML = renderSettingsView();
   bindViewEvents();
   bindUpgradeViewEvents({ api, state, navigate, renderCurrentView, toast });
+  if (state.view === "engines") {
+    bindEngineCommandEvents(state, {
+      api,
+      toast,
+      render: renderCurrentView,
+      navigate,
+      openAuthModal,
+    });
+  }
   if (state.view === "intelligence") {
     bindIntelligenceViewEvents({
       state,
@@ -2494,6 +2547,7 @@ function renderCurrentView() {
     });
   }
   if (state.view === "overview") {
+    bindBeginnerHomeEvents(navigate);
     bindDashboardHome({
       state,
       reload: async () => {
@@ -2503,7 +2557,23 @@ function renderCurrentView() {
     });
     bindCommandCentreEvents(state, api, navigate, toast, renderCurrentView, async () => {
       await loadCoreData();
+      await loadBeginnerHomeData(state, api);
       await loadCommandCentreData(state, api);
+      renderCurrentView();
+    });
+  }
+  if (state.view === "learn") {
+    bindLearnTradingEvents(state, renderCurrentView, navigate);
+  }
+  if (state.view === "paper") {
+    bindBeginnerPaperEvents(state, api, toast, renderCurrentView, async () => {
+      await loadViewData("paper");
+      renderCurrentView();
+    });
+  }
+  if (state.view === "admin_control") {
+    bindAdminControlEvents(state, api, toast, async () => {
+      await loadAdminControlData(state, api);
       renderCurrentView();
     });
   }
@@ -2569,10 +2639,17 @@ function renderCurrentView() {
     });
   }
   if (state.view === "boardroom") {
-    bindBoardroomEvents(state, api, toast, renderCurrentView, async () => {
-      await loadBoardroomData(state, api);
-      renderCurrentView();
-    });
+    bindBoardroomEvents(
+      state,
+      api,
+      toast,
+      renderCurrentView,
+      async () => {
+        await loadBoardroomData(state, api);
+        renderCurrentView();
+      },
+      navigate,
+    );
   }
 }
 
@@ -2609,6 +2686,7 @@ function closeMobileNav() {
 async function navigate(view, options = {}) {
   if (!VIEW_LABELS[view]) return;
   stopOverviewAutoRefresh();
+  if (view !== "boardroom") disconnectBoardroomStream();
   state.view = view;
   closeMobileNav();
   updateGlobalChrome();
@@ -3664,7 +3742,25 @@ function startBrandIntroSequence() {
   }
 }
 
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.ecModal) {
+    state.ecModal = null;
+    renderCurrentView();
+  }
+});
+
+document.getElementById("nav-advanced-toggle")?.addEventListener("click", () => {
+  const grp = document.getElementById("nav-advanced-group");
+  const btn = document.getElementById("nav-advanced-toggle");
+  if (!grp || !btn) return;
+  const open = grp.hidden;
+  grp.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+  btn.innerHTML = open ? "<span>Advanced Tools ▴</span>" : "<span>Advanced Tools ▾</span>";
+});
+
 // Always boot fresh website visits into Stage 1 (Cinematic Welcome) -> Stage 2 (Exact 25-second Countdown) -> Auth/Dashboard
 startBrandIntroSequence();
+
 
 

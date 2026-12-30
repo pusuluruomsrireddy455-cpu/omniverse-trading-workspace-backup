@@ -26,6 +26,7 @@ export class OmniGuardEngine extends BaseOmniverseEngine {
   readonly code = "E6";
   readonly name = "OMNI GUARD";
   readonly division = "PROPRIETARY_TRADING" as const;
+  override readonly criticalProtected = true;
   readonly responsibility =
     "Independent fail-closed risk gate enforcing exposure caps, order size limits, daily loss & drawdown stops, duplicate protection, kill switch, and audit logs.";
   protected readonly inputs = ["RiskValidationRequest", "RiskLimits", "Kill switch commands"];
